@@ -138,6 +138,16 @@ npm run dev
 
 La app corre en `http://localhost:5173` y la API en `http://localhost:3000`.
 
+### Tests (backend)
+
+Borran todo lo que haya en la base, así que corren solo contra una base de prueba aparte: el nombre tiene que contener `test`.
+
+```bash
+createdb caleio_test
+cd backend
+TEST_DATABASE_URL=postgresql://USUARIO@localhost:5432/caleio_test npm test
+```
+
 ---
 
 ## Variables de entorno (backend)
@@ -146,6 +156,7 @@ La app corre en `http://localhost:5173` y la API en `http://localhost:3000`.
 DATABASE_URL=postgresql://...
 JWT_SECRET=...
 JWT_REFRESH_SECRET=...
+APP_URL=https://...       # URL pública del frontend. Sin HTTPS, MercadoPago no avisa los pagos de señas
 MP_CLIENT_ID=...          # MercadoPago (opcional)
 MP_CLIENT_SECRET=...
 LS_API_KEY=...            # Lemon Squeezy (opcional)

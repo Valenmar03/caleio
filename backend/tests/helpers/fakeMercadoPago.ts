@@ -16,6 +16,9 @@ export function installFakeMP() {
   vi.stubGlobal("fetch", async (input: string | URL, init?: RequestInit) => {
     const url = new URL(input);
     if (url.hostname !== "api.mercadopago.com") throw new Error(`fetch inesperado en un test: ${url}`);
+    // Un negocio con el token vencido o mal cargado.
+    const auth = new Headers(init?.headers).get("Authorization");
+    if (auth === "Bearer BROKEN-token") return json({ message: "invalid token" }, 401);
     if (mp.failing) return json({ message: "internal error" }, 500);
 
     if (url.pathname === "/checkout/preferences") {

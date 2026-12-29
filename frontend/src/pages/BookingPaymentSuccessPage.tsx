@@ -1,36 +1,61 @@
 import { useEffect, useState } from "react";
 import { useParams, useSearchParams, Link } from "react-router-dom";
-import { CheckCircle, XCircle, Loader2 } from "lucide-react";
+import { CheckCircle, XCircle, Loader2, Clock } from "lucide-react";
+
+type Status = "loading" | "confirmed" | "processing" | "review" | "unconfirmed" | "error";
+
+// Estados en los que la seña está en camino: no es un error y no hay que pagar de nuevo.
+const WAITING: Partial<Record<Status, { title: string; text: string }>> = {
+  processing: {
+    title: "Pago en proceso",
+    text: "MercadoPago está revisando tu pago. Cuando se apruebe, tu turno queda confirmado.",
+  },
+  review: {
+    title: "Recibimos tu seña",
+    text: "El horario que elegiste ya no está disponible. El negocio te va a contactar para coordinar otro o devolverte la seña.",
+  },
+  unconfirmed: {
+    title: "Estamos confirmando tu turno",
+    text: "Si tu pago fue aprobado, el turno se confirma solo en unos minutos. No hace falta que pagues de nuevo.",
+  },
+};
 
 export default function BookingPaymentSuccessPage() {
   const { slug } = useParams<{ slug: string }>();
   const [searchParams] = useSearchParams();
-  const [status, setStatus] = useState<"loading" | "success" | "error">("loading");
-  const [errorMsg, setErrorMsg] = useState("");
+  const paymentId = searchParams.get("payment_id");
+  const pendingId = searchParams.get("external_reference");
+  const hasPayment = !!paymentId && !!pendingId && searchParams.get("status") === "approved";
+
+  const [status, setStatus] = useState<Status>(hasPayment ? "loading" : "error");
+  const [errorMsg, setErrorMsg] = useState(hasPayment ? "" : "El pago no fue aprobado o faltan datos.");
 
   useEffect(() => {
-    const paymentId = searchParams.get("payment_id");
-    const pendingId = searchParams.get("external_reference");
-    const paymentStatus = searchParams.get("status");
+    if (!hasPayment) return;
 
-    if (!paymentId || !pendingId || paymentStatus !== "approved") {
+    const confirm = async () => {
+      const res = await fetch(`/booking/${slug}/appointments/${pendingId}/confirm-payment`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paymentId }),
+      });
+      // Una falla del servidor o el límite de pedidos no dicen nada del pago:
+      // el aviso de MercadoPago confirma el turno igual.
+      if (res.status >= 500 || res.status === 429) return setStatus("unconfirmed");
+
+      const data = await res.json();
+      if (data.outcome === "PROCESSING") return setStatus("processing");
+      if (data.outcome === "NEEDS_REVIEW") return setStatus("review");
+      // Un backend anterior responde solo { ok: true }.
+      if (data.ok) return setStatus("confirmed");
       setStatus("error");
-      setErrorMsg("El pago no fue aprobado o faltan datos.");
-      return;
-    }
+      setErrorMsg(data.error ?? "El pago no fue aprobado.");
+    };
 
-    fetch(`/booking/${slug}/appointments/${pendingId}/confirm-payment`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paymentId }),
-    })
-      .then((r) => r.json())
-      .then((data) => {
-        if (data.ok) setStatus("success");
-        else { setStatus("error"); setErrorMsg(data.error ?? "Error al confirmar el pago"); }
-      })
-      .catch(() => { setStatus("error"); setErrorMsg("Error de conexión"); });
-  }, []);
+    confirm().catch(() => setStatus("unconfirmed"));
+  }, [hasPayment, slug, pendingId, paymentId]);
+
+  const waiting = WAITING[status];
 
   return (
     <div className="min-h-screen bg-slate-50 flex items-center justify-center px-4">
@@ -46,11 +71,19 @@ export default function BookingPaymentSuccessPage() {
             <p className="text-slate-600 text-sm">Confirmando tu pago...</p>
           </>
         )}
-        {status === "success" && (
+        {status === "confirmed" && (
           <>
             <CheckCircle className="w-12 h-12 text-teal-500 mx-auto mb-4" />
             <h2 className="text-lg font-semibold text-slate-800 mb-2">¡Turno confirmado!</h2>
             <p className="text-sm text-slate-500 mb-6">Tu seña fue procesada correctamente. Tu turno está reservado.</p>
+            <Link to={`/reservar/${slug}`} className="text-sm text-teal-600 hover:underline">Volver al inicio</Link>
+          </>
+        )}
+        {waiting && (
+          <>
+            <Clock className="w-12 h-12 text-amber-400 mx-auto mb-4" />
+            <h2 className="text-lg font-semibold text-slate-800 mb-2">{waiting.title}</h2>
+            <p className="text-sm text-slate-500 mb-6">{waiting.text}</p>
             <Link to={`/reservar/${slug}`} className="text-sm text-teal-600 hover:underline">Volver al inicio</Link>
           </>
         )}

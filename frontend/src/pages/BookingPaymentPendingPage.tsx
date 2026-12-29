@@ -12,7 +12,7 @@ export default function BookingPaymentPendingPage() {
         </div>
         <Clock className="w-12 h-12 text-amber-400 mx-auto mb-4" />
         <h2 className="text-lg font-semibold text-slate-800 mb-2">Pago pendiente</h2>
-        <p className="text-sm text-slate-500 mb-6">Tu pago está siendo procesado. Te notificaremos cuando se confirme.</p>
+        <p className="text-sm text-slate-500 mb-6">Tu pago está siendo procesado. Cuando se apruebe, tu turno queda confirmado. Si dejaste tu email, te avisamos ahí.</p>
         <Link to={`/reservar/${slug}`} className="text-sm text-teal-600 hover:underline">Volver al inicio</Link>
       </div>
     </div>

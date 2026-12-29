@@ -17,7 +17,7 @@ export async function runDepositJob(now: Date = new Date()): Promise<void> {
         { status: "PENDING", createdAt: { gte: new Date(now.getTime() - PENDING_LOOKBACK_HOURS * 3_600_000) } },
       ],
     },
-    select: { id: true, businessId: true },
+    select: { id: true, businessId: true, status: true, paymentId: true },
     orderBy: { createdAt: "asc" },
   });
 
@@ -29,6 +29,13 @@ export async function runDepositJob(now: Date = new Date()): Promise<void> {
         select: { mpAccessToken: true },
       });
       if (!business?.mpAccessToken) continue;
+
+      // Primero el pago que se está esperando: si se rechazó, la búsqueda puede
+      // devolver otro intento y el horario quedaría retenido para siempre.
+      if (pending.status === "PROCESSING" && pending.paymentId) {
+        const { outcome } = await confirmDepositPayment(pending.id, pending.paymentId);
+        if (outcome === "CONFIRMED" || outcome === "NEEDS_REVIEW") continue;
+      }
 
       const paymentId = await findMPPaymentId(business.mpAccessToken, pending.id);
       if (paymentId) await confirmDepositPayment(pending.id, paymentId);

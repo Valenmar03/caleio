@@ -47,6 +47,15 @@ describe("proceso que recupera señas sin aviso", () => {
     expect(await appointments()).toBe(1);
   });
 
+  test("libera un pago en proceso que se rechazó, aunque haya un intento posterior", async () => {
+    await setCreatedAt(minutesAgo(60), "PROCESSING");
+    await prisma.pendingBooking.update({ where: { id: pending.id }, data: { paymentId: "1" } });
+    fakes.setPayment("1", "rejected", pending);
+    fakes.setPayment("2", "rejected", pending);
+    await runDepositJob();
+    expect(await reload(pending)).toMatchObject({ status: "PENDING", paymentId: null });
+  });
+
   test("un error en una reserva no frena las demás", async () => {
     const broken = await createBookingFixture();
     await prisma.business.update({ where: { id: broken.business.id }, data: { mpAccessToken: "BROKEN-token" } });

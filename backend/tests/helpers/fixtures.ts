@@ -7,6 +7,9 @@ const TZ = "America/Argentina/Buenos_Aires";
 export const addMinutes = (date: Date, minutes: number) => new Date(date.getTime() + minutes * 60_000);
 export const minutesAgo = (minutes: number) => addMinutes(new Date(), -minutes);
 
+/** El mismo formato que devuelve la disponibilidad y manda el navegador. */
+export const toLocalISO = (date: Date) => DateTime.fromJSDate(date, { zone: TZ }).toISO()!;
+
 export type BookingFixture = Awaited<ReturnType<typeof createBookingFixture>>;
 
 let sequence = 0;

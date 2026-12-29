@@ -2,7 +2,7 @@ import { prisma } from "../db/prisma";
 import { ProfessionalService } from "./professionals.service";
 import { AppointmentService } from "./appointments.service";
 import { getActiveHolds } from "./pendingBooking.service";
-import { createMPPreference, getMPPayment } from "./mercadopago.service";
+import { CHECKOUT_MINUTES, createMPPreference, getMPPayment } from "./mercadopago.service";
 import { sendTemplate, formatWaDate, formatWaTime } from "./whatsapp.service";
 import { sendAppointmentConfirmed, sendNewAppointmentOwner } from "./email.service";
 
@@ -315,10 +315,16 @@ export async function createPublicAppointment(
 
     const { checkoutUrl } = await createMPPreference({
       accessToken: business.mpAccessToken!,
-      appointmentId: pending.id,
+      pendingBookingId: pending.id,
       serviceName: service.name,
       depositAmount,
       slug,
+      expiresAt: new Date(pending.createdAt.getTime() + CHECKOUT_MINUTES * 60_000),
+      timezone: business.timezone,
+    }).catch(async (err) => {
+      // Sin checkout no hay forma de pagar: se libera el horario.
+      await prisma.pendingBooking.delete({ where: { id: pending.id } });
+      throw err;
     });
 
     return { pendingBookingId: pending.id, checkoutUrl, depositAmount };

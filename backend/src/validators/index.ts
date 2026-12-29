@@ -334,7 +334,7 @@ export const publicCreateAppointmentBody = z.object({
 });
 
 export const confirmPaymentBody = z.object({
-  paymentId: z.string().min(1).max(100),
+  paymentId: z.string().regex(/^\d{1,30}$/, "ID de pago inválido"),
 });
 
 export const businessUnavailabilityIdParam = z.object({

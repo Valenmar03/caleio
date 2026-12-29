@@ -26,3 +26,12 @@ export const apiLimiter = rateLimit({
   legacyHeaders: false,
   message: { error: "Demasiadas solicitudes. Intentá de nuevo en un momento." },
 });
+
+// Avisos de MercadoPago: todos llegan desde sus servidores, con su propio cupo.
+export const webhookLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minuto
+  max: 300,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Demasiadas solicitudes. Intentá de nuevo en un momento." },
+});

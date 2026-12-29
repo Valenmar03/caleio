@@ -48,7 +48,7 @@ export function SubscriptionGate({ children }: { children: React.ReactNode }) {
           <div className="bg-slate-50 rounded-xl p-4 mb-6 text-left">
             <div className="flex items-center justify-between mb-3">
               <span className="text-sm font-semibold text-slate-700">Caleio Pro</span>
-              <span className="text-sm font-bold text-teal-600">$16.000 ARS/mes</span>
+              <span className="text-sm font-bold text-teal-600">$20.000 ARS/mes</span>
             </div>
             <ul className="space-y-1.5 text-xs text-slate-500">
               <li className="flex items-center gap-2">

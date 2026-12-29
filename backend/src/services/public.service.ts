@@ -1,6 +1,7 @@
 import { prisma } from "../db/prisma";
 import { ProfessionalService } from "./professionals.service";
 import { AppointmentService } from "./appointments.service";
+import { getActiveHolds } from "./pendingBooking.service";
 import { createMPPreference, getMPPayment } from "./mercadopago.service";
 import { sendTemplate, formatWaDate, formatWaTime } from "./whatsapp.service";
 import { sendAppointmentConfirmed, sendNewAppointmentOwner } from "./email.service";
@@ -221,8 +222,6 @@ export async function createPublicAppointment(
       throw err;
     }
 
-    const pendingPaymentCutoff = new Date(Date.now() - 30 * 60 * 1000);
-
     const [busyFromAppointments, busyFromUnavailabilities, busyFromPending] = await Promise.all([
       prisma.appointment.findMany({
         where: {
@@ -241,14 +240,7 @@ export async function createPublicAppointment(
         },
         select: { professionalId: true },
       }),
-      prisma.pendingBooking.findMany({
-        where: {
-          professionalId: { in: allProfessionalIds },
-          createdAt: { gte: pendingPaymentCutoff },
-          startAt: { lt: endAt },
-        },
-        select: { professionalId: true },
-      }),
+      getActiveHolds({ businessId: business.id, professionalIds: allProfessionalIds, from: startDate, to: endAt }),
     ]);
 
     const busyIds = new Set([

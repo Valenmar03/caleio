@@ -290,6 +290,13 @@ model Appointment {
   @@index([serviceId])
 }
 
+enum PendingBookingStatus {
+  PENDING
+  PROCESSING
+  CONFIRMED
+  NEEDS_REVIEW
+}
+
 model PendingBooking {
   id             String   @id @default(cuid())
   businessId     String
@@ -300,6 +307,13 @@ model PendingBooking {
   depositAmount  Int
   createdAt      DateTime @default(now())
 
+  status          PendingBookingStatus @default(PENDING)
+  paymentId       String?
+  appointmentId   String?
+  reviewReason    String?
+  ownerNotifiedAt DateTime?
+
   @@index([businessId])
   @@index([professionalId, startAt])
+  @@index([status, createdAt])
 }

@@ -2,6 +2,7 @@ import { DateTime } from "luxon";
 import { format } from "date-fns";
 import { es } from "date-fns/locale";
 import { prisma } from "../db/prisma";
+import { getActiveHolds } from "./pendingBooking.service";
 import { sendAppointmentCanceled } from "./email.service";
 
 function badRequest(message: string) {
@@ -238,9 +239,7 @@ export class ProfessionalService {
     const from = day.startOf("day");
     const to = from.plus({ days: 1 });
 
-    const pendingPaymentCutoff = new Date(Date.now() - 30 * 60 * 1000);
-
-    const [appointments, pendingBookings] = await Promise.all([
+    const [appointments, pendingHolds] = await Promise.all([
       prisma.appointment.findMany({
         where: {
           businessId,
@@ -250,14 +249,7 @@ export class ProfessionalService {
         },
         orderBy: { startAt: "asc" },
       }),
-      prisma.pendingBooking.findMany({
-        where: {
-          businessId,
-          professionalId,
-          startAt: { gte: from.toJSDate(), lt: to.toJSDate() },
-          createdAt: { gte: pendingPaymentCutoff },
-        },
-      }),
+      getActiveHolds({ businessId, professionalIds: [professionalId], from: from.toJSDate(), to: to.toJSDate() }),
     ]);
 
     const unavailabilities = await prisma.professionalUnavailability.findMany({
@@ -289,10 +281,10 @@ export class ProfessionalService {
             const apptEnd = DateTime.fromJSDate(appt.endAt, { zone: TZ });
             return apptStart < slotEnd && apptEnd > slotStart;
           }) ||
-          pendingBookings.some((pb) => {
-            const pbStart = DateTime.fromJSDate(pb.startAt, { zone: TZ });
-            const pbEnd = pbStart.plus({ minutes: durationMin });
-            return pbStart < slotEnd && pbEnd > slotStart;
+          pendingHolds.some((hold) => {
+            const holdStart = DateTime.fromJSDate(hold.startAt, { zone: TZ });
+            const holdEnd = DateTime.fromJSDate(hold.endAt, { zone: TZ });
+            return holdStart < slotEnd && holdEnd > slotStart;
           });
 
         const blocked = unavailabilities.some((u) => {

@@ -1,6 +1,6 @@
 import { prisma } from "../db/prisma";
 import { getDayOfWeek, toHHMM, hhmmToMinutes } from "../utils/time";
-import type { AppointmentStatus, PaymentMethod } from "@prisma/client";
+import type { AppointmentStatus, PaymentMethod, Prisma } from "@prisma/client";
 import { sendTemplate, formatWaDate, formatWaTime } from "./whatsapp.service";
 import {
   sendAppointmentConfirmed,
@@ -15,8 +15,9 @@ async function checkUnavailabilityBlock(
   professionalId: string,
   startAt: Date,
   endAt: Date,
+  db: Prisma.TransactionClient = prisma,
 ) {
-  const blocked = await prisma.professionalUnavailability.findFirst({
+  const blocked = await db.professionalUnavailability.findFirst({
     where: {
       businessId,
       professionalId,
@@ -90,13 +91,17 @@ export class AppointmentService {
     await prisma.appointment.delete({ where: { id: appointmentId } });
   }
 
-  async create(input: CreateAppointmentInput) {
+  async create(
+    input: CreateAppointmentInput,
+    opts: { db?: Prisma.TransactionClient; notifyClient?: boolean } = {},
+  ) {
+    const { db = prisma, notifyClient = true } = opts;
     const { businessId, professionalId, clientId, serviceId, startAt, status: inputStatus, depositAmount, depositMethod } = input;
 
     const startDate = new Date(startAt);
     if (Number.isNaN(startDate.getTime())) throw badRequest("Invalid startAt");
 
-    const service = await prisma.service.findFirst({
+    const service = await db.service.findFirst({
       where: { id: serviceId, businessId, active: true },
     });
     if (!service) throw badRequest("Service not found");
@@ -104,19 +109,19 @@ export class AppointmentService {
     const endDate = new Date(startDate.getTime() + service.durationMin * 60_000);
 
     const [professional, client] = await Promise.all([
-      prisma.professional.findFirst({ where: { id: professionalId, businessId, active: true } }),
-      prisma.client.findFirst({ where: { id: clientId, businessId } }),
+      db.professional.findFirst({ where: { id: professionalId, businessId, active: true } }),
+      db.client.findFirst({ where: { id: clientId, businessId } }),
     ]);
 
     if (!professional) throw badRequest("Professional not found");
     if (!client) throw badRequest("Client not found");
 
-    const link = await prisma.professionalService.findUnique({
+    const link = await db.professionalService.findUnique({
       where: { professionalId_serviceId: { professionalId, serviceId } },
     });
     if (!link) throw badRequest("This professional does not perform this service");
 
-    const overlapping = await prisma.appointment.findFirst({
+    const overlapping = await db.appointment.findFirst({
       where: {
         businessId,
         professionalId,
@@ -126,13 +131,13 @@ export class AppointmentService {
       },
     });
     if (overlapping) throw badRequest("This time slot is already occupied");
-    await checkUnavailabilityBlock(businessId, professionalId, startDate, endDate);
+    await checkUnavailabilityBlock(businessId, professionalId, startDate, endDate, db);
 
     const dayOfWeek = getDayOfWeek(startDate);
     const startHHMM = toHHMM(startDate);
     const endHHMM = toHHMM(endDate);
 
-    const blocks = await prisma.professionalSchedule.findMany({
+    const blocks = await db.professionalSchedule.findMany({
       where: { professionalId, dayOfWeek },
       orderBy: [{ startTime: "asc" }],
     });
@@ -163,7 +168,7 @@ export class AppointmentService {
     const hasDeposit = !!(depositAmount && depositMethod);
     const resolvedStatus = hasDeposit ? "DEPOSIT_PAID" : (inputStatus ?? "RESERVED");
 
-    const appointment = await prisma.appointment.create({
+    const appointment = await db.appointment.create({
       data: {
         businessId,
         professionalId,
@@ -182,32 +187,34 @@ export class AppointmentService {
     });
 
     // Notificaciones: turno confirmado
-    getBusinessWaConfig(businessId).then((biz) => {
-      if (!biz) return;
-      const dateStr = formatWaDate(appointment.startAt, biz.timezone);
-      const timeStr = formatWaTime(appointment.startAt, biz.timezone);
+    if (notifyClient) {
+      getBusinessWaConfig(businessId).then((biz) => {
+        if (!biz) return;
+        const dateStr = formatWaDate(appointment.startAt, biz.timezone);
+        const timeStr = formatWaTime(appointment.startAt, biz.timezone);
 
-      if (biz.waAccessToken && biz.waPhoneNumberId && client.phone) {
-        sendTemplate({
-          accessToken: biz.waAccessToken,
-          phoneNumberId: biz.waPhoneNumberId,
-          to: client.phone,
-          templateName: "turno_confirmado",
-          variables: [client.fullName, service.name, professional.name, dateStr, timeStr, biz.name],
-        });
-      }
+        if (biz.waAccessToken && biz.waPhoneNumberId && client.phone) {
+          sendTemplate({
+            accessToken: biz.waAccessToken,
+            phoneNumberId: biz.waPhoneNumberId,
+            to: client.phone,
+            templateName: "turno_confirmado",
+            variables: [client.fullName, service.name, professional.name, dateStr, timeStr, biz.name],
+          });
+        }
 
-      if (biz.emailNotificationsEnabled && client.email) {
-        sendAppointmentConfirmed(client.email, {
-          clientName: client.fullName,
-          professionalName: professional.name,
-          serviceName: service.name,
-          date: dateStr,
-          time: timeStr,
-          businessName: biz.name,
-        });
-      }
-    }).catch(() => {});
+        if (biz.emailNotificationsEnabled && client.email) {
+          sendAppointmentConfirmed(client.email, {
+            clientName: client.fullName,
+            professionalName: professional.name,
+            serviceName: service.name,
+            date: dateStr,
+            time: timeStr,
+            businessName: biz.name,
+          });
+        }
+      }).catch(() => {});
+    }
 
     return { appointment, warning };
   }

@@ -231,3 +231,41 @@ export async function sendNewBusinessNotification(businessName: string, email: s
     console.error("[email] sendNewBusinessNotification error:", err);
   }
 }
+
+/**
+ * Seña cobrada sin turno. A diferencia de las demás, propaga el error: quien la
+ * llama tiene que reintentar, porque hay plata de por medio.
+ */
+export async function sendDepositReviewOwner(
+  to: string,
+  data: AppointmentEmailData & { clientPhone: string; amount: number; paymentId: string; past: boolean }
+): Promise<void> {
+  const cause = data.past ? "el horario ya había pasado" : "el horario ya no estaba disponible";
+  await sendEmail(
+    to,
+    `Seña cobrada sin turno: ${data.clientName}`,
+    appointmentEmailWrapper(`
+      <h2 style="font-size: 20px; font-weight: 600; margin-bottom: 8px;">Seña cobrada sin turno</h2>
+      <p style="color: #475569;">${data.clientName} pagó una seña de $${data.amount}, pero no pudimos crear el turno porque ${cause}.</p>
+      <p style="color: #475569;">Escribile al ${data.clientPhone} para coordinar otro horario, o devolvele la seña desde MercadoPago (pago ${data.paymentId}).</p>
+      ${appointmentDetailsTable(data)}
+    `)
+  );
+}
+
+export async function sendDepositReviewClient(to: string, data: AppointmentEmailData): Promise<void> {
+  try {
+    await sendEmail(
+      to,
+      `Recibimos tu seña — ${data.businessName}`,
+      appointmentEmailWrapper(`
+        <h2 style="font-size: 20px; font-weight: 600; margin-bottom: 8px;">Recibimos tu seña</h2>
+        <p style="color: #475569; margin-bottom: 4px;">Hola ${data.clientName},</p>
+        <p style="color: #475569;">Recibimos tu pago, pero el horario que elegiste ya no está disponible. ${data.businessName} te va a contactar para coordinar otro horario o devolverte la seña.</p>
+        ${appointmentDetailsTable(data)}
+      `)
+    );
+  } catch (err) {
+    console.error("[email] sendDepositReviewClient error:", err);
+  }
+}

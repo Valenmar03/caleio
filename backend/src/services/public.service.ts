@@ -1,8 +1,9 @@
 import { prisma } from "../db/prisma";
 import { ProfessionalService } from "./professionals.service";
 import { AppointmentService } from "./appointments.service";
+import { confirmDepositPayment } from "./deposit.service";
 import { getActiveHolds } from "./pendingBooking.service";
-import { CHECKOUT_MINUTES, createMPPreference, getMPPayment } from "./mercadopago.service";
+import { CHECKOUT_MINUTES, createMPPreference } from "./mercadopago.service";
 import { sendTemplate, formatWaDate, formatWaTime } from "./whatsapp.service";
 import { sendAppointmentConfirmed, sendNewAppointmentOwner } from "./email.service";
 
@@ -330,13 +331,11 @@ export async function createPublicAppointment(
     return { pendingBookingId: pending.id, checkoutUrl, depositAmount };
   }
 
-  const { appointment } = await appointmentService.create({
-    businessId: business.id,
-    professionalId,
-    clientId: client.id,
-    serviceId,
-    startAt,
-  });
+  // Los avisos salen de acá, no de create(), para no mandarlos dos veces.
+  const { appointment } = await appointmentService.create(
+    { businessId: business.id, professionalId, clientId: client.id, serviceId, startAt },
+    { notifyClient: false }
+  );
 
   const assignedProfessional = await prisma.professional
     .findUnique({ where: { id: professionalId }, select: { id: true, name: true, color: true } });
@@ -400,96 +399,13 @@ export async function createPublicAppointment(
 
 export async function confirmPublicPayment(slug: string, pendingBookingId: string, paymentId: string) {
   const business = await getBusinessWithSecretsBySlug(slug);
-  if (!business.mpAccessToken) throw Object.assign(new Error("Pagos no configurados"), { status: 400 });
-
-  const payment = await getMPPayment(business.mpAccessToken, paymentId);
-  if (payment.status !== "approved") throw Object.assign(new Error("El pago no fue aprobado"), { status: 400 });
-  if (payment.external_reference !== pendingBookingId) throw Object.assign(new Error("Referencia de pago inválida"), { status: 400 });
 
   const pending = await prisma.pendingBooking.findFirst({
     where: { id: pendingBookingId, businessId: business.id },
+    select: { id: true },
   });
-  if (!pending) throw Object.assign(new Error("Reserva pendiente no encontrada"), { status: 404 });
+  if (!pending) throw notFound("Reserva pendiente no encontrada");
 
-  // Create the real appointment now that payment is confirmed
-  const { appointment } = await appointmentService.create({
-    businessId: business.id,
-    professionalId: pending.professionalId,
-    clientId: pending.clientId,
-    serviceId: pending.serviceId,
-    startAt: pending.startAt.toISOString(),
-    status: "DEPOSIT_PAID",
-  });
-
-  // Store deposit info
-  await prisma.appointment.update({
-    where: { id: appointment.id },
-    data: {
-      depositAmount: payment.transaction_amount,
-      depositPaidAt: new Date(),
-      depositMethod: "MERCADOPAGO",
-    },
-  });
-
-  // Clean up pending booking
-  await prisma.pendingBooking.delete({ where: { id: pendingBookingId } });
-
-  // Notificaciones post-pago
-  const [client, service, professional, owner] = await Promise.all([
-    prisma.client.findUnique({ where: { id: pending.clientId } }),
-    prisma.service.findUnique({ where: { id: pending.serviceId }, select: { name: true } }),
-    prisma.professional.findUnique({ where: { id: pending.professionalId }, select: { name: true } }),
-    prisma.user.findFirst({ where: { businessId: business.id, role: "OWNER" }, select: { phone: true, email: true } }),
-  ]);
-
-  const dateStr = formatWaDate(pending.startAt, business.timezone);
-  const timeStr = formatWaTime(pending.startAt, business.timezone);
-  const professionalName = professional?.name ?? "";
-  const serviceName = service?.name ?? "";
-
-  if (business.waAccessToken && business.waPhoneNumberId) {
-    if (client?.phone) {
-      sendTemplate({
-        accessToken: business.waAccessToken,
-        phoneNumberId: business.waPhoneNumberId,
-        to: client.phone,
-        templateName: "turno_confirmado",
-        variables: [client?.fullName ?? "", serviceName, professionalName, dateStr, timeStr, business.name],
-      }).catch(() => {});
-    }
-    if (owner?.phone) {
-      sendTemplate({
-        accessToken: business.waAccessToken,
-        phoneNumberId: business.waPhoneNumberId,
-        to: owner.phone,
-        templateName: "nuevo_turno_negocio",
-        variables: [client?.fullName ?? "", serviceName, professionalName, dateStr, timeStr],
-      }).catch(() => {});
-    }
-  }
-
-  if (business.emailNotificationsEnabled) {
-    if (client?.email) {
-      sendAppointmentConfirmed(client.email, {
-        clientName: client.fullName,
-        professionalName,
-        serviceName,
-        date: dateStr,
-        time: timeStr,
-        businessName: business.name,
-      });
-    }
-    if (owner?.email) {
-      sendNewAppointmentOwner(owner.email, {
-        clientName: client?.fullName ?? "",
-        professionalName,
-        serviceName,
-        date: dateStr,
-        time: timeStr,
-        businessName: business.name,
-      });
-    }
-  }
-
-  return { ok: true, appointmentId: appointment.id };
+  const result = await confirmDepositPayment(pending.id, paymentId);
+  return { ok: result.outcome === "CONFIRMED", ...result };
 }

@@ -1,4 +1,5 @@
 import { prisma } from "../db/prisma";
+import { withProfessionalLock } from "./professionalLock";
 import { getDayOfWeek, toHHMM, hhmmToMinutes } from "../utils/time";
 import type { AppointmentStatus, PaymentMethod, Prisma } from "@prisma/client";
 import { sendTemplate, formatWaDate, formatWaTime } from "./whatsapp.service";
@@ -25,7 +26,7 @@ async function checkUnavailabilityBlock(
       endAt: { gt: startAt },
     },
   });
-  if (blocked) throw badRequest("Professional is unavailable at this time");
+  if (blocked) throw badRequest("Professional is unavailable at this time", SLOT_TAKEN);
 }
 
 async function getBusinessWaConfig(businessId: string) {
@@ -75,11 +76,15 @@ type GetByRangeParams = {
   status?: AppointmentStatus;
 };
 
-function badRequest(message: string) {
-  const err = new Error(message) as Error & { status?: number };
+function badRequest(message: string, code?: string) {
+  const err = new Error(message) as Error & { status?: number; code?: string };
   err.status = 400;
+  err.code = code;
   return err;
 }
+
+/** Código de los rechazos por horario, para distinguirlos de otros datos inválidos. */
+export const SLOT_TAKEN = "SLOT_TAKEN";
 
 export class AppointmentService {
   async delete({ businessId, appointmentId }: { businessId: string; appointmentId: string }) {
@@ -95,7 +100,47 @@ export class AppointmentService {
     input: CreateAppointmentInput,
     opts: { db?: Prisma.TransactionClient; notifyClient?: boolean } = {},
   ) {
-    const { db = prisma, notifyClient = true } = opts;
+    const { db, notifyClient = true } = opts;
+    // Con db, quien llama ya tiene la transacción y el lock del profesional.
+    const { appointment, warning, client, service, professional } = db
+      ? await this.insert(input, db)
+      : await withProfessionalLock(input.professionalId, (tx) => this.insert(input, tx));
+    const { businessId } = input;
+
+    // Notificaciones: turno confirmado
+    if (notifyClient) {
+      getBusinessWaConfig(businessId).then((biz) => {
+        if (!biz) return;
+        const dateStr = formatWaDate(appointment.startAt, biz.timezone);
+        const timeStr = formatWaTime(appointment.startAt, biz.timezone);
+
+        if (biz.waAccessToken && biz.waPhoneNumberId && client.phone) {
+          sendTemplate({
+            accessToken: biz.waAccessToken,
+            phoneNumberId: biz.waPhoneNumberId,
+            to: client.phone,
+            templateName: "turno_confirmado",
+            variables: [client.fullName, service.name, professional.name, dateStr, timeStr, biz.name],
+          });
+        }
+
+        if (biz.emailNotificationsEnabled && client.email) {
+          sendAppointmentConfirmed(client.email, {
+            clientName: client.fullName,
+            professionalName: professional.name,
+            serviceName: service.name,
+            date: dateStr,
+            time: timeStr,
+            businessName: biz.name,
+          });
+        }
+      }).catch(() => {});
+    }
+
+    return { appointment, warning };
+  }
+
+  private async insert(input: CreateAppointmentInput, db: Prisma.TransactionClient) {
     const { businessId, professionalId, clientId, serviceId, startAt, status: inputStatus, depositAmount, depositMethod } = input;
 
     const startDate = new Date(startAt);
@@ -130,7 +175,7 @@ export class AppointmentService {
         endAt: { gt: startDate },
       },
     });
-    if (overlapping) throw badRequest("This time slot is already occupied");
+    if (overlapping) throw badRequest("This time slot is already occupied", SLOT_TAKEN);
     await checkUnavailabilityBlock(businessId, professionalId, startDate, endDate, db);
 
     const dayOfWeek = getDayOfWeek(startDate);
@@ -186,37 +231,7 @@ export class AppointmentService {
       },
     });
 
-    // Notificaciones: turno confirmado
-    if (notifyClient) {
-      getBusinessWaConfig(businessId).then((biz) => {
-        if (!biz) return;
-        const dateStr = formatWaDate(appointment.startAt, biz.timezone);
-        const timeStr = formatWaTime(appointment.startAt, biz.timezone);
-
-        if (biz.waAccessToken && biz.waPhoneNumberId && client.phone) {
-          sendTemplate({
-            accessToken: biz.waAccessToken,
-            phoneNumberId: biz.waPhoneNumberId,
-            to: client.phone,
-            templateName: "turno_confirmado",
-            variables: [client.fullName, service.name, professional.name, dateStr, timeStr, biz.name],
-          });
-        }
-
-        if (biz.emailNotificationsEnabled && client.email) {
-          sendAppointmentConfirmed(client.email, {
-            clientName: client.fullName,
-            professionalName: professional.name,
-            serviceName: service.name,
-            date: dateStr,
-            time: timeStr,
-            businessName: biz.name,
-          });
-        }
-      }).catch(() => {});
-    }
-
-    return { appointment, warning };
+    return { appointment, warning, client, service, professional };
   }
 
   async getByRange(params: GetByRangeParams) {
@@ -392,58 +407,62 @@ export class AppointmentService {
 
     const endDate = new Date(startDate.getTime() + service.durationMin * 60_000);
 
-    const overlapping = await prisma.appointment.findFirst({
-      where: {
-        businessId,
-        professionalId,
-        status: { in: ["PENDING_PAYMENT", "RESERVED", "DEPOSIT_PAID"] },
-        id: { not: appointmentId },
-        startAt: { lt: endDate },
-        endAt: { gt: startDate },
-      },
-    });
-    if (overlapping) throw badRequest("This time slot is already occupied");
-    await checkUnavailabilityBlock(businessId, professionalId, startDate, endDate);
+    const { updated, warning } = await withProfessionalLock(professionalId, async (tx) => {
+      const overlapping = await tx.appointment.findFirst({
+        where: {
+          businessId,
+          professionalId,
+          status: { in: ["PENDING_PAYMENT", "RESERVED", "DEPOSIT_PAID"] },
+          id: { not: appointmentId },
+          startAt: { lt: endDate },
+          endAt: { gt: startDate },
+        },
+      });
+      if (overlapping) throw badRequest("This time slot is already occupied", SLOT_TAKEN);
+      await checkUnavailabilityBlock(businessId, professionalId, startDate, endDate, tx);
 
-    const dayOfWeek = getDayOfWeek(startDate);
-    const startHHMM = toHHMM(startDate);
-    const endHHMM = toHHMM(endDate);
+      const dayOfWeek = getDayOfWeek(startDate);
+      const startHHMM = toHHMM(startDate);
+      const endHHMM = toHHMM(endDate);
 
-    const blocks = await prisma.professionalSchedule.findMany({
-      where: { professionalId, dayOfWeek },
-      orderBy: [{ startTime: "asc" }],
-    });
+      const blocks = await tx.professionalSchedule.findMany({
+        where: { professionalId, dayOfWeek },
+        orderBy: [{ startTime: "asc" }],
+      });
 
-    let warning: ScheduleWarning = null;
+      let warning: ScheduleWarning = null;
 
-    if (blocks.length === 0) {
-      warning = { type: "NO_SCHEDULE", severity: "HARD" };
-    } else {
-      const startBlock = blocks.find(
-        (b) => startHHMM >= b.startTime && startHHMM <= b.endTime
-      );
-      if (!startBlock) {
-        warning = { type: "OUTSIDE_SCHEDULE_START", severity: "HARD" };
+      if (blocks.length === 0) {
+        warning = { type: "NO_SCHEDULE", severity: "HARD" };
       } else {
-        const over = hhmmToMinutes(endHHMM) - hhmmToMinutes(startBlock.endTime);
-        if (over > 0) {
-          warning = {
-            type: "EXCEEDS_SCHEDULE",
-            minutesOver: over,
-            severity: over <= SOFT_TOLERANCE_MIN ? "SOFT" : "HARD",
-          };
+        const startBlock = blocks.find(
+          (b) => startHHMM >= b.startTime && startHHMM <= b.endTime
+        );
+        if (!startBlock) {
+          warning = { type: "OUTSIDE_SCHEDULE_START", severity: "HARD" };
+        } else {
+          const over = hhmmToMinutes(endHHMM) - hhmmToMinutes(startBlock.endTime);
+          if (over > 0) {
+            warning = {
+              type: "EXCEEDS_SCHEDULE",
+              minutesOver: over,
+              severity: over <= SOFT_TOLERANCE_MIN ? "SOFT" : "HARD",
+            };
+          }
         }
       }
-    }
 
-    const updated = await prisma.appointment.update({
-      where: { id: appointmentId },
-      data: { professionalId, clientId, serviceId, startAt: startDate, endAt: endDate, totalPrice: service.basePrice },
-      include: {
-        client: true,
-        service: true,
-        professional: { select: { id: true, name: true, color: true } },
-      },
+      const updated = await tx.appointment.update({
+        where: { id: appointmentId },
+        data: { professionalId, clientId, serviceId, startAt: startDate, endAt: endDate, totalPrice: service.basePrice },
+        include: {
+          client: true,
+          service: true,
+          professional: { select: { id: true, name: true, color: true } },
+        },
+      });
+
+      return { updated, warning };
     });
 
     // Notificaciones: turno modificado
@@ -510,53 +529,57 @@ export class AppointmentService {
     const durationMs = appointment.service.durationMin * 60_000;
     const newEnd = new Date(newStart.getTime() + durationMs);
 
-    const overlapping = await prisma.appointment.findFirst({
-      where: {
-        businessId,
-        professionalId: appointment.professionalId,
-        status: { in: ["PENDING_PAYMENT", "RESERVED", "DEPOSIT_PAID"] },
-        id: { not: appointmentId },
-        startAt: { lt: newEnd },
-        endAt: { gt: newStart },
-      },
-    });
-    if (overlapping) throw badRequest("This time slot is already occupied");
-    await checkUnavailabilityBlock(businessId, appointment.professionalId, newStart, newEnd);
+    const { updated, warning } = await withProfessionalLock(appointment.professionalId, async (tx) => {
+      const overlapping = await tx.appointment.findFirst({
+        where: {
+          businessId,
+          professionalId: appointment.professionalId,
+          status: { in: ["PENDING_PAYMENT", "RESERVED", "DEPOSIT_PAID"] },
+          id: { not: appointmentId },
+          startAt: { lt: newEnd },
+          endAt: { gt: newStart },
+        },
+      });
+      if (overlapping) throw badRequest("This time slot is already occupied", SLOT_TAKEN);
+      await checkUnavailabilityBlock(businessId, appointment.professionalId, newStart, newEnd, tx);
 
-    const dayOfWeek = getDayOfWeek(newStart);
-    const startHHMM = toHHMM(newStart);
-    const endHHMM = toHHMM(newEnd);
+      const dayOfWeek = getDayOfWeek(newStart);
+      const startHHMM = toHHMM(newStart);
+      const endHHMM = toHHMM(newEnd);
 
-    const blocks = await prisma.professionalSchedule.findMany({
-      where: { professionalId: appointment.professionalId, dayOfWeek },
-      orderBy: [{ startTime: "asc" }],
-    });
+      const blocks = await tx.professionalSchedule.findMany({
+        where: { professionalId: appointment.professionalId, dayOfWeek },
+        orderBy: [{ startTime: "asc" }],
+      });
 
-    let warning: ScheduleWarning = null;
+      let warning: ScheduleWarning = null;
 
-    if (blocks.length === 0) {
-      warning = { type: "NO_SCHEDULE", severity: "HARD" };
-    } else {
-      const startBlock = blocks.find(
-        (b) => startHHMM >= b.startTime && startHHMM <= b.endTime
-      );
-      if (!startBlock) {
-        warning = { type: "OUTSIDE_SCHEDULE_START", severity: "HARD" };
+      if (blocks.length === 0) {
+        warning = { type: "NO_SCHEDULE", severity: "HARD" };
       } else {
-        const over = hhmmToMinutes(endHHMM) - hhmmToMinutes(startBlock.endTime);
-        if (over > 0) {
-          warning = {
-            type: "EXCEEDS_SCHEDULE",
-            minutesOver: over,
-            severity: over <= SOFT_TOLERANCE_MIN ? "SOFT" : "HARD",
-          };
+        const startBlock = blocks.find(
+          (b) => startHHMM >= b.startTime && startHHMM <= b.endTime
+        );
+        if (!startBlock) {
+          warning = { type: "OUTSIDE_SCHEDULE_START", severity: "HARD" };
+        } else {
+          const over = hhmmToMinutes(endHHMM) - hhmmToMinutes(startBlock.endTime);
+          if (over > 0) {
+            warning = {
+              type: "EXCEEDS_SCHEDULE",
+              minutesOver: over,
+              severity: over <= SOFT_TOLERANCE_MIN ? "SOFT" : "HARD",
+            };
+          }
         }
       }
-    }
 
-    const updated = await prisma.appointment.update({
-      where: { id: appointmentId },
-      data: { startAt: newStart, endAt: newEnd },
+      const updated = await tx.appointment.update({
+        where: { id: appointmentId },
+        data: { startAt: newStart, endAt: newEnd },
+      });
+
+      return { updated, warning };
     });
 
     return { appointment: updated, warning };

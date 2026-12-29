@@ -1,5 +1,5 @@
 import { prisma } from "../db/prisma";
-import { confirmDepositPayment, notifyDepositReview } from "../services/deposit.service";
+import { confirmDepositPayment, markDepositUnverified, notifyDepositReview } from "../services/deposit.service";
 import { findMPPaymentId } from "../services/mercadopago.service";
 
 /** Antigüedad máxima de una reserva sin pago en curso que se sigue revisando. */
@@ -17,18 +17,25 @@ export async function runDepositJob(now: Date = new Date()): Promise<void> {
         { status: "PENDING", createdAt: { gte: new Date(now.getTime() - PENDING_LOOKBACK_HOURS * 3_600_000) } },
       ],
     },
-    select: { id: true, businessId: true, status: true, paymentId: true },
+    select: { id: true, businessId: true, status: true, paymentId: true, startAt: true },
     orderBy: { createdAt: "asc" },
   });
 
   // De a una, para no saturar a MercadoPago ni el pool de la base.
   for (const pending of open) {
+    // Un pago en proceso que no se puede consultar no retiene el horario para siempre.
+    const giveUpIfDue = async () => {
+      if (pending.status === "PROCESSING" && pending.startAt <= now) await markDepositUnverified(pending.id);
+    };
     try {
       const business = await prisma.business.findUnique({
         where: { id: pending.businessId },
         select: { mpAccessToken: true },
       });
-      if (!business?.mpAccessToken) continue;
+      if (!business?.mpAccessToken) {
+        await giveUpIfDue();
+        continue;
+      }
 
       // Primero el pago que se está esperando: si se rechazó, la búsqueda puede
       // devolver otro intento y el horario quedaría retenido para siempre.
@@ -41,6 +48,7 @@ export async function runDepositJob(now: Date = new Date()): Promise<void> {
       if (paymentId) await confirmDepositPayment(pending.id, paymentId);
     } catch (err) {
       console.error(`[deposit.job] reserva ${pending.id}:`, (err as Error).message);
+      await giveUpIfDue().catch((e) => console.error(`[deposit.job] reserva ${pending.id}:`, e));
     }
   }
 

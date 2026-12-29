@@ -5,7 +5,7 @@ import { runDepositJob } from "../src/jobs/deposit.job";
 import { confirmDepositPayment } from "../src/services/deposit.service";
 import { listUnbookedDeposits } from "../src/scripts/listar-senas-sin-turno";
 import { installDepositFakes, occupySlot, reload } from "./helpers/deposits";
-import { createBookingFixture, createPending, minutesAgo, type BookingFixture } from "./helpers/fixtures";
+import { addMinutes, createBookingFixture, createPending, minutesAgo, type BookingFixture } from "./helpers/fixtures";
 
 let fx: BookingFixture;
 let pending: PendingBooking;
@@ -54,6 +54,27 @@ describe("proceso que recupera señas sin aviso", () => {
     fakes.setPayment("2", "rejected", pending);
     await runDepositJob();
     expect(await reload(pending)).toMatchObject({ status: "PENDING", paymentId: null });
+  });
+
+  test.each([
+    ["quitó", null],
+    ["cambió por uno inválido", "BROKEN-token"],
+  ])("pago en proceso y el negocio %s el token: al llegar la hora pasa a revisión", async (_name, mpAccessToken) => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await prisma.business.update({ where: { id: fx.business.id }, data: { mpAccessToken } });
+    await prisma.pendingBooking.update({
+      where: { id: pending.id },
+      data: { status: "PROCESSING", paymentId: "1" },
+    });
+
+    await runDepositJob();
+    expect((await reload(pending)).status).toBe("PROCESSING");
+
+    await runDepositJob(addMinutes(fx.startAt, 1));
+    expect(await reload(pending)).toMatchObject({ status: "NEEDS_REVIEW", reviewReason: "UNVERIFIED" });
+    expect(fakes.mails.reviewOwner).toHaveBeenCalledTimes(1);
+    expect(fakes.mails.reviewOwner.mock.calls[0][1]).toMatchObject({ reason: "UNVERIFIED" });
+    expect(fakes.mails.reviewClient).not.toHaveBeenCalled();
   });
 
   test("un error en una reserva no frena las demás", async () => {

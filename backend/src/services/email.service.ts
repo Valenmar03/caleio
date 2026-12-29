@@ -233,27 +233,62 @@ export async function sendNewBusinessNotification(businessName: string, email: s
 }
 
 /**
- * Seña cobrada sin turno. A diferencia de las demás, propaga el error: quien la
- * llama tiene que reintentar, porque hay plata de por medio.
+ * Seña que necesita que el negocio haga algo. A diferencia de las demás, propaga
+ * el error: quien la llama tiene que reintentar, porque hay plata de por medio.
+ * El motivo (reason) es el reviewReason de la reserva.
  */
 export async function sendDepositReviewOwner(
   to: string,
-  data: AppointmentEmailData & { clientPhone: string; amount: number; paymentId: string; past: boolean }
+  data: AppointmentEmailData & { clientPhone: string; amount: number; paymentId: string; reason: string }
 ): Promise<void> {
-  const cause = data.past ? "el horario ya había pasado" : "el horario ya no estaba disponible";
+  const { clientName, clientPhone, amount, paymentId, reason } = data;
+  const paid = `${clientName} pagó una seña de $${amount}`;
+  const solve = `Escribile al ${clientPhone} para coordinar otro horario, o devolvele la seña desde MercadoPago (pago ${paymentId}).`;
+  const notCreated = (cause: string) => ({
+    title: "Seña cobrada sin turno",
+    lines: [`${paid}, pero no pudimos crear el turno${cause}.`, solve],
+  });
+
+  const texts: Record<string, { title: string; lines: string[] }> = {
+    PAST: notCreated(" porque el horario ya había pasado"),
+    SLOT_TAKEN: notCreated(" porque el horario ya no estaba disponible"),
+    ALREADY_BOOKED: {
+      title: "Falta registrar una seña",
+      lines: [`${paid} y ya tiene un turno cargado a esa hora.`, `Falta registrar la seña en ese turno (pago ${paymentId}).`],
+    },
+    ALREADY_PAID: {
+      title: "Posible seña duplicada",
+      lines: [
+        `${paid} para un turno que ya tiene una seña registrada.`,
+        `Revisá en MercadoPago si pagó dos veces (pago ${paymentId}). Su teléfono es ${clientPhone}.`,
+      ],
+    },
+    UNVERIFIED: {
+      title: "Seña sin verificar",
+      lines: [
+        `${clientName} empezó a pagar una seña de $${amount} que quedó en proceso, y no pudimos consultar su estado en MercadoPago. Llegó la hora del turno sin que se confirme.`,
+        `Revisá en MercadoPago si se cobró (pago ${paymentId}) y escribile al ${clientPhone}.`,
+      ],
+    },
+  };
+  const { title, lines } = texts[reason] ?? notCreated("");
+
   await sendEmail(
     to,
-    `Seña cobrada sin turno: ${data.clientName}`,
+    `${title}: ${clientName}`,
     appointmentEmailWrapper(`
-      <h2 style="font-size: 20px; font-weight: 600; margin-bottom: 8px;">Seña cobrada sin turno</h2>
-      <p style="color: #475569;">${data.clientName} pagó una seña de $${data.amount}, pero no pudimos crear el turno porque ${cause}.</p>
-      <p style="color: #475569;">Escribile al ${data.clientPhone} para coordinar otro horario, o devolvele la seña desde MercadoPago (pago ${data.paymentId}).</p>
+      <h2 style="font-size: 20px; font-weight: 600; margin-bottom: 8px;">${title}</h2>
+      ${lines.map((line) => `<p style="color: #475569;">${line}</p>`).join("")}
       ${appointmentDetailsTable(data)}
     `)
   );
 }
 
-export async function sendDepositReviewClient(to: string, data: AppointmentEmailData): Promise<void> {
+export async function sendDepositReviewClient(
+  to: string,
+  data: AppointmentEmailData & { slotTaken: boolean }
+): Promise<void> {
+  const problem = data.slotTaken ? "el horario que elegiste ya no está disponible" : "no pudimos confirmar tu turno";
   try {
     await sendEmail(
       to,
@@ -261,7 +296,7 @@ export async function sendDepositReviewClient(to: string, data: AppointmentEmail
       appointmentEmailWrapper(`
         <h2 style="font-size: 20px; font-weight: 600; margin-bottom: 8px;">Recibimos tu seña</h2>
         <p style="color: #475569; margin-bottom: 4px;">Hola ${data.clientName},</p>
-        <p style="color: #475569;">Recibimos tu pago, pero el horario que elegiste ya no está disponible. ${data.businessName} te va a contactar para coordinar otro horario o devolverte la seña.</p>
+        <p style="color: #475569;">Recibimos tu pago, pero ${problem}. ${data.businessName} te va a contactar para coordinar otro horario o devolverte la seña.</p>
         ${appointmentDetailsTable(data)}
       `)
     );

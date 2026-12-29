@@ -35,6 +35,11 @@ describe("preferencia de seña", () => {
     });
   });
 
+  test("manda desde cuándo vale el checkout", async () => {
+    await createMPPreference(params);
+    expect(mp.preferences[0].expiration_date_from).toMatch(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}-03:00$/);
+  });
+
   test("sin HTTPS no manda notification_url ni auto_return", async () => {
     vi.stubEnv("APP_URL", "http://localhost:5173");
     await createMPPreference(params);

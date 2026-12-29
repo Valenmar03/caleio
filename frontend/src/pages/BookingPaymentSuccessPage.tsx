@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useParams, useSearchParams, Link } from "react-router-dom";
 import { CheckCircle, XCircle, Loader2, Clock } from "lucide-react";
 
-type Status = "loading" | "confirmed" | "processing" | "review" | "unconfirmed" | "error";
+type Status = "loading" | "confirmed" | "processing" | "review" | "manual" | "unconfirmed" | "error";
 
 // Estados en los que la seña está en camino: no es un error y no hay que pagar de nuevo.
 const WAITING: Partial<Record<Status, { title: string; text: string }>> = {
@@ -13,6 +13,10 @@ const WAITING: Partial<Record<Status, { title: string; text: string }>> = {
   review: {
     title: "Recibimos tu seña",
     text: "El horario que elegiste ya no está disponible. El negocio te va a contactar para coordinar otro o devolverte la seña.",
+  },
+  manual: {
+    title: "Recibimos tu seña",
+    text: "No pudimos confirmar tu turno automáticamente. El negocio va a revisar tu reserva y te va a contactar si hace falta.",
   },
   unconfirmed: {
     title: "Estamos confirmando tu turno",
@@ -45,7 +49,7 @@ export default function BookingPaymentSuccessPage() {
 
       const data = await res.json();
       if (data.outcome === "PROCESSING") return setStatus("processing");
-      if (data.outcome === "NEEDS_REVIEW") return setStatus("review");
+      if (data.outcome === "NEEDS_REVIEW") return setStatus(data.slotTaken ? "review" : "manual");
       // Un backend anterior responde solo { ok: true }.
       if (data.ok) return setStatus("confirmed");
       setStatus("error");

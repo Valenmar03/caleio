@@ -56,6 +56,7 @@ export async function createMPPreference(params: {
       payment_methods: { excluded_payment_types: EXCLUDED_PAYMENT_TYPES.map((id) => ({ id })) },
       expires: true,
       expiration_date_to: DateTime.fromJSDate(expiresAt, { zone: timezone }).toISO(),
+      expiration_date_from: DateTime.now().setZone(timezone).toISO(),
       ...(isHttps && {
         notification_url: `${appUrl}/api/mercadopago/webhook/${pendingBookingId}`,
         auto_return: "approved",

@@ -1,7 +1,8 @@
 import type { PendingBooking } from "@prisma/client";
 import { prisma } from "../db/prisma";
-import { AppointmentService } from "./appointments.service";
-import { getMPPayment, MP_IN_PROCESS_STATUSES, type MPPayment } from "./mercadopago.service";
+import { AppointmentService, SLOT_TAKEN } from "./appointments.service";
+import { withProfessionalLock } from "./professionalLock";
+import { findMPPaymentId, getMPPayment, MP_IN_PROCESS_STATUSES, type MPPayment } from "./mercadopago.service";
 import { sendTemplate, formatWaDate, formatWaTime } from "./whatsapp.service";
 import {
   sendAppointmentConfirmed,
@@ -14,10 +15,27 @@ export type DepositResult =
   | { outcome: "CONFIRMED"; appointmentId: string }
   | { outcome: "PROCESSING" }
   | { outcome: "REJECTED" }
-  | { outcome: "NEEDS_REVIEW" };
+  | { outcome: "NEEDS_REVIEW"; slotTaken: boolean };
 
-/** reviewReason de una seña que se aprobó cuando el horario ya había pasado. */
+// reviewReason: por qué una seña quedó sin turno. Además de estos puede ser
+// SLOT_TAKEN o el mensaje con el que la agenda rechazó el turno.
 const REASON_PAST = "PAST";
+const REASON_ALREADY_BOOKED = "ALREADY_BOOKED";
+const REASON_ALREADY_PAID = "ALREADY_PAID";
+const REASON_UNVERIFIED = "UNVERIFIED";
+
+/** Motivos en los que al cliente no se le escribe: ya tiene turno, o no se sabe si pagó. */
+const OWNER_ONLY_REASONS = [REASON_ALREADY_BOOKED, REASON_ALREADY_PAID, REASON_UNVERIFIED];
+
+const isSlotReason = (reason: string | null) => reason === SLOT_TAKEN || reason === REASON_PAST;
+
+const reviewResult = (reason: string | null): DepositResult => ({
+  outcome: "NEEDS_REVIEW",
+  slotTaken: isSlotReason(reason),
+});
+
+const isLive = (payment: MPPayment) =>
+  payment.status === "approved" || MP_IN_PROCESS_STATUSES.includes(payment.status);
 
 const appointmentService = new AppointmentService();
 
@@ -40,10 +58,25 @@ export async function confirmDepositPayment(pendingBookingId: string, paymentId:
   });
   if (!business?.mpAccessToken) throw httpError(400, "Pagos no configurados");
 
-  const payment = await getMPPayment(business.mpAccessToken, paymentId);
+  let payment = await getMPPayment(business.mpAccessToken, paymentId);
   if (payment.external_reference !== pending.id) throw httpError(400, "Referencia de pago inválida");
 
-  const { result, changed } = await applyPayment(pending, paymentId, payment);
+  // Se rechazó el pago que se estaba esperando: antes de soltar la reserva se
+  // busca otro intento aprobado o en proceso, porque su aviso puede no llegar.
+  let replaces: string | undefined;
+  if (pending.status === "PROCESSING" && pending.paymentId === paymentId && !isLive(payment)) {
+    const otherId = await findMPPaymentId(business.mpAccessToken, pending.id);
+    if (otherId && otherId !== paymentId) {
+      const other = await getMPPayment(business.mpAccessToken, otherId);
+      if (isLive(other)) {
+        replaces = paymentId;
+        paymentId = otherId;
+        payment = other;
+      }
+    }
+  }
+
+  const { result, changed } = await applyPayment(pending, paymentId, payment, replaces);
 
   // Las notificaciones salen con la transacción ya confirmada, y solo desde la
   // llamada que cambió el estado.
@@ -60,72 +93,94 @@ export async function confirmDepositPayment(pendingBookingId: string, paymentId:
 function applyPayment(
   pending: PendingBooking,
   paymentId: string,
-  payment: MPPayment
+  payment: MPPayment,
+  replaces?: string
 ): Promise<{ result: DepositResult; changed: boolean }> {
-  return prisma.$transaction(
-    async (tx) => {
-      // Ordena todas las señas del mismo profesional, incluidas dos para el mismo horario.
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${pending.professionalId}))`;
-      const current = await tx.pendingBooking.findUniqueOrThrow({ where: { id: pending.id } });
+  return withProfessionalLock(pending.professionalId, async (tx) => {
+    const current = await tx.pendingBooking.findUniqueOrThrow({ where: { id: pending.id } });
 
-      // CONFIRMED y NEEDS_REVIEW son finales.
-      if (current.status === "CONFIRMED") {
-        return { result: { outcome: "CONFIRMED", appointmentId: current.appointmentId! }, changed: false };
+    // CONFIRMED y NEEDS_REVIEW son finales.
+    if (current.status === "CONFIRMED") {
+      return { result: { outcome: "CONFIRMED", appointmentId: current.appointmentId! }, changed: false };
+    }
+    if (current.status === "NEEDS_REVIEW") {
+      return { result: reviewResult(current.reviewReason), changed: false };
+    }
+
+    const update = (data: Parameters<typeof tx.pendingBooking.update>[0]["data"]) =>
+      tx.pendingBooking.update({ where: { id: current.id }, data });
+
+    const needsReview = async (reviewReason: string) => {
+      await update({ status: "NEEDS_REVIEW", paymentId, reviewReason });
+      return { result: reviewResult(reviewReason), changed: true };
+    };
+
+    if (payment.status === "approved") {
+      // El negocio puede haber cargado a mano el turno de este cliente.
+      const own = await tx.appointment.findFirst({
+        where: {
+          businessId: current.businessId,
+          professionalId: current.professionalId,
+          clientId: current.clientId,
+          startAt: current.startAt,
+          status: { in: ["PENDING_PAYMENT", "RESERVED", "DEPOSIT_PAID", "COMPLETED"] },
+        },
+        select: { depositAmount: true },
+      });
+      if (own) {
+        return needsReview(Number(own.depositAmount) > 0 ? REASON_ALREADY_PAID : REASON_ALREADY_BOOKED);
       }
-      if (current.status === "NEEDS_REVIEW") {
-        return { result: { outcome: "NEEDS_REVIEW" }, changed: false };
+      if (current.startAt <= new Date()) return needsReview(REASON_PAST);
+
+      let appointmentId: string;
+      try {
+        const { appointment } = await appointmentService.create(
+          {
+            businessId: current.businessId,
+            professionalId: current.professionalId,
+            clientId: current.clientId,
+            serviceId: current.serviceId,
+            startAt: current.startAt.toISOString(),
+            depositAmount: payment.transaction_amount,
+            depositMethod: "MERCADOPAGO",
+          },
+          { db: tx, notifyClient: false }
+        );
+        appointmentId = appointment.id;
+      } catch (err) {
+        // Solo los rechazos de la agenda van a revisión; una falla de la base revierte todo.
+        const e = err as Error & { status?: number; code?: string };
+        if (e.status !== 400) throw err;
+        return needsReview(e.code ?? e.message);
       }
 
-      const update = (data: Parameters<typeof tx.pendingBooking.update>[0]["data"]) =>
-        tx.pendingBooking.update({ where: { id: current.id }, data });
+      await update({ status: "CONFIRMED", paymentId, appointmentId });
+      return { result: { outcome: "CONFIRMED", appointmentId }, changed: true };
+    }
 
-      const needsReview = async (reviewReason: string) => {
-        await update({ status: "NEEDS_REVIEW", paymentId, reviewReason });
-        return { result: { outcome: "NEEDS_REVIEW" as const }, changed: true };
-      };
+    if (MP_IN_PROCESS_STATUSES.includes(payment.status)) {
+      const waitingForReplaced = current.status === "PROCESSING" && current.paymentId === replaces;
+      if (current.status === "PENDING" || waitingForReplaced) await update({ status: "PROCESSING", paymentId });
+      return { result: { outcome: "PROCESSING" }, changed: false };
+    }
 
-      if (payment.status === "approved") {
-        if (current.startAt <= new Date()) return needsReview(REASON_PAST);
+    // Rechazado o cancelado: se libera solo si era el pago que se estaba esperando.
+    if (current.status === "PROCESSING" && current.paymentId === paymentId) {
+      await update({ status: "PENDING", paymentId: null });
+    }
+    return { result: { outcome: "REJECTED" }, changed: false };
+  });
+}
 
-        let appointmentId: string;
-        try {
-          const { appointment } = await appointmentService.create(
-            {
-              businessId: current.businessId,
-              professionalId: current.professionalId,
-              clientId: current.clientId,
-              serviceId: current.serviceId,
-              startAt: current.startAt.toISOString(),
-              depositAmount: payment.transaction_amount,
-              depositMethod: "MERCADOPAGO",
-            },
-            { db: tx, notifyClient: false }
-          );
-          appointmentId = appointment.id;
-        } catch (err) {
-          // Solo los rechazos de la agenda van a revisión; una falla de la base revierte todo.
-          const e = err as Error & { status?: number };
-          if (e.status !== 400) throw err;
-          return needsReview(e.message);
-        }
-
-        await update({ status: "CONFIRMED", paymentId, appointmentId });
-        return { result: { outcome: "CONFIRMED", appointmentId }, changed: true };
-      }
-
-      if (MP_IN_PROCESS_STATUSES.includes(payment.status)) {
-        if (current.status === "PENDING") await update({ status: "PROCESSING", paymentId });
-        return { result: { outcome: "PROCESSING" }, changed: false };
-      }
-
-      // Rechazado o cancelado: se libera solo si era el pago que se estaba esperando.
-      if (current.status === "PROCESSING" && current.paymentId === paymentId) {
-        await update({ status: "PENDING", paymentId: null });
-      }
-      return { result: { outcome: "REJECTED" }, changed: false };
-    },
-    { maxWait: 10_000, timeout: 15_000 }
-  );
+/**
+ * Deja de esperar un pago en proceso que no se puede consultar (el negocio quitó
+ * o cambió su token) cuando ya llegó la hora del turno: pasa a revisión.
+ */
+export async function markDepositUnverified(pendingBookingId: string): Promise<void> {
+  await prisma.pendingBooking.updateMany({
+    where: { id: pendingBookingId, status: "PROCESSING" },
+    data: { status: "NEEDS_REVIEW", reviewReason: REASON_UNVERIFIED },
+  });
 }
 
 async function loadNotificationData(pending: PendingBooking) {
@@ -214,14 +269,15 @@ export async function notifyDepositReview(pendingBookingId: string): Promise<voi
         clientPhone: client?.phone ?? "",
         amount: pending.depositAmount,
         paymentId: pending.paymentId!,
-        past: pending.reviewReason === REASON_PAST,
+        reason: pending.reviewReason ?? "",
       });
     } else {
       console.error(`[deposit] seña sin turno y sin email del dueño, reserva ${pendingBookingId}`);
     }
 
-    if (business.emailNotificationsEnabled && client?.email) {
-      await sendDepositReviewClient(client.email, appointment);
+    const tellClient = !OWNER_ONLY_REASONS.includes(pending.reviewReason ?? "");
+    if (tellClient && business.emailNotificationsEnabled && client?.email) {
+      await sendDepositReviewClient(client.email, { ...appointment, slotTaken: isSlotReason(pending.reviewReason) });
     }
   } catch (err) {
     await prisma.pendingBooking.update({ where: { id: pendingBookingId }, data: { ownerNotifiedAt: null } });

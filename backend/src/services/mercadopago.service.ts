@@ -5,6 +5,9 @@ const MP_API = "https://api.mercadopago.com";
 /** Minutos que dura el checkout: menos que lo que se retiene el horario. */
 export const CHECKOUT_MINUTES = 25;
 
+/** Medios en efectivo: tardan días en acreditarse y el turno quedaría en el aire. */
+const EXCLUDED_PAYMENT_TYPES = ["ticket", "atm"];
+
 export type MPPayment = {
   status: string;
   transaction_amount: number;
@@ -50,6 +53,7 @@ export async function createMPPreference(params: {
         pending: `${appUrl}/reservar/${slug}/pago-pendiente`,
       },
       external_reference: pendingBookingId,
+      payment_methods: { excluded_payment_types: EXCLUDED_PAYMENT_TYPES.map((id) => ({ id })) },
       expires: true,
       expiration_date_to: DateTime.fromJSDate(expiresAt, { zone: timezone }).toISO(),
       ...(isHttps && {

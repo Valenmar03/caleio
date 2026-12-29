@@ -53,7 +53,7 @@ export function SubscriptionGate({ children }: { children: React.ReactNode }) {
             <ul className="space-y-1.5 text-xs text-slate-500">
               <li className="flex items-center gap-2">
                 <span className="w-1 h-1 bg-teal-500 rounded-full" />
-                Hasta 2 profesionales incluidos
+                Hasta 3 profesionales incluidos
               </li>
               <li className="flex items-center gap-2">
                 <span className="w-1 h-1 bg-teal-500 rounded-full" />

@@ -1,3 +1,5 @@
+import { renewSession } from "./session";
+
 const API_URL = "/api";
 
 let _accessToken: string | null = null;
@@ -6,19 +8,42 @@ export function setAccessToken(token: string | null) {
   _accessToken = token;
 }
 
-async function tryRefreshToken(): Promise<boolean> {
-  try {
-    const res = await fetch(`${API_URL}/auth/refresh`, {
-      method: "POST",
-      credentials: "include",
-    });
-    if (!res.ok) return false;
-    const data = await res.json();
-    setAccessToken(data.accessToken);
-    return true;
-  } catch {
-    return false;
+const CONNECTION_ERROR = "No pudimos conectar. Probá de nuevo en un momento.";
+
+/** fetch con el acceso actual; si venció, renueva la sesión y repite el pedido una vez. */
+async function fetchWithSession(
+  path: string,
+  init: RequestInit,
+  headers: Record<string, string>,
+): Promise<Response> {
+  const send = () => {
+    if (_accessToken) headers["Authorization"] = `Bearer ${_accessToken}`;
+    return fetch(`${API_URL}${path}`, { ...init, headers, credentials: "include" });
+  };
+
+  const res = await send();
+  if (res.status !== 401) return res;
+
+  const session = await renewSession();
+  // Sin poder preguntar no se sabe si la sesión venció: no se toca.
+  if (session.status === "unavailable") throw new Error(CONNECTION_ERROR);
+  if (session.status === "ok") {
+    setAccessToken(session.accessToken);
+    const retry = await send();
+    if (retry.status !== 401) return retry;
   }
+
+  setAccessToken(null);
+  window.location.href = "/login";
+  throw new Error("Session expired");
+}
+
+async function toError(res: Response) {
+  const body = await res.json().catch(() => ({ error: "Request failed" }));
+  const err = new Error(body.error ?? "Request failed") as Error & { status: number; body: unknown };
+  err.status = res.status;
+  err.body = body;
+  return err;
 }
 
 export async function apiFetch<T>(path: string, options?: RequestInit): Promise<T> {
@@ -27,39 +52,8 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
     ...((options?.headers as Record<string, string>) ?? {}),
   };
 
-  if (_accessToken) {
-    headers["Authorization"] = `Bearer ${_accessToken}`;
-  }
-
-  const res = await fetch(`${API_URL}${path}`, {
-    ...options,
-    headers,
-    credentials: "include",
-  });
-
-  if (res.status === 401) {
-    const refreshed = await tryRefreshToken();
-    if (refreshed) {
-      headers["Authorization"] = `Bearer ${_accessToken!}`;
-      const retry = await fetch(`${API_URL}${path}`, {
-        ...options,
-        headers,
-        credentials: "include",
-      });
-      if (retry.ok) return retry.json();
-    }
-    setAccessToken(null);
-    window.location.href = "/login";
-    throw new Error("Session expired");
-  }
-
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({ error: "Request failed" }));
-    const err = new Error(body.error ?? "Request failed") as Error & { status: number; body: unknown };
-    err.status = res.status;
-    err.body = body;
-    throw err;
-  }
+  const res = await fetchWithSession(path, options ?? {}, headers);
+  if (!res.ok) throw await toError(res);
 
   if (res.status === 204 || res.headers.get("content-length") === "0") {
     return undefined as T;
@@ -69,40 +63,7 @@ export async function apiFetch<T>(path: string, options?: RequestInit): Promise<
 }
 
 export async function apiFetchFormData<T>(path: string, formData: FormData): Promise<T> {
-  const headers: Record<string, string> = {};
-  if (_accessToken) headers["Authorization"] = `Bearer ${_accessToken}`;
-
-  const res = await fetch(`${API_URL}${path}`, {
-    method: "POST",
-    headers,
-    credentials: "include",
-    body: formData,
-  });
-
-  if (res.status === 401) {
-    const refreshed = await tryRefreshToken();
-    if (refreshed) {
-      headers["Authorization"] = `Bearer ${_accessToken!}`;
-      const retry = await fetch(`${API_URL}${path}`, {
-        method: "POST",
-        headers,
-        credentials: "include",
-        body: formData,
-      });
-      if (retry.ok) return retry.json();
-    }
-    setAccessToken(null);
-    window.location.href = "/login";
-    throw new Error("Session expired");
-  }
-
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({ error: "Request failed" }));
-    const err = new Error(body.error ?? "Request failed") as Error & { status: number; body: unknown };
-    err.status = res.status;
-    err.body = body;
-    throw err;
-  }
-
+  const res = await fetchWithSession(path, { method: "POST", body: formData }, {});
+  if (!res.ok) throw await toError(res);
   return res.json();
 }

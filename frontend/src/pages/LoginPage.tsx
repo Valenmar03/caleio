@@ -7,14 +7,16 @@ import { Mail, ArrowLeft, Loader2 } from "lucide-react";
 
 const API_URL = "/api";
 
-async function fetchBusinessName(slug: string): Promise<string | null> {
+async function fetchBusinessName(slug: string): Promise<{ name: string } | { error: string }> {
+  const unavailable = { error: "No pudimos cargar el negocio. Probá de nuevo en unos minutos." };
   try {
     const res = await fetch(`${API_URL}/auth/business/${slug}`);
-    if (!res.ok) return null;
+    if (res.status === 404) return { error: "No encontramos un negocio con esa URL." };
+    if (!res.ok) return unavailable;
     const data = await res.json();
-    return data.name ?? null;
+    return data.name ? { name: data.name } : unavailable;
   } catch {
-    return null;
+    return unavailable;
   }
 }
 
@@ -35,11 +37,11 @@ export default function LoginPage() {
 
   useEffect(() => {
     if (!slug) return;
-    fetchBusinessName(slug).then((name) => {
-      if (name) {
-        setBusinessName(name);
+    fetchBusinessName(slug).then((result) => {
+      if ("name" in result) {
+        setBusinessName(result.name);
       } else {
-        setError("No encontramos un negocio con esa URL.");
+        setError(result.error);
       }
     });
   }, [slug]);

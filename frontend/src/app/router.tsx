@@ -25,12 +25,27 @@ import NotFoundPage from "../pages/NotFoundPage.tsx";
 import { useAuth } from "../hooks/useAuth.ts";
 
 function ProtectedRoute() {
-  const { user, isLoading } = useAuth();
+  const { user, isLoading, connectionError, retry } = useAuth();
 
   if (isLoading) {
     return (
       <div className="flex h-screen items-center justify-center bg-slate-50">
         <div className="w-6 h-6 border-2 border-teal-600 border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
+
+  if (!user && connectionError) {
+    return (
+      <div className="flex h-screen flex-col items-center justify-center gap-4 bg-slate-50 px-4 text-center">
+        <p className="text-sm text-slate-600">No pudimos conectar con Caleio</p>
+        <button
+          type="button"
+          onClick={retry}
+          className="rounded-lg bg-teal-600 px-4 py-2 text-sm font-medium text-white hover:bg-teal-700 transition-colors"
+        >
+          Reintentar
+        </button>
       </div>
     );
   }

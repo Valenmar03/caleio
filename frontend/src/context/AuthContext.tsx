@@ -1,6 +1,7 @@
 import { createContext, useCallback, useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { setAccessToken } from "../services/api";
+import { renewSession } from "../services/session";
 
 export type AuthUser = {
   id: string;
@@ -15,23 +16,25 @@ export type AuthUser = {
 export type AuthContextValue = {
   user: AuthUser | null;
   isLoading: boolean;
+  /** No se pudo preguntar si hay sesión: no es lo mismo que no tenerla. */
+  connectionError: boolean;
+  retry: () => void;
   login: (slug: string, identifier: string, password: string) => Promise<void>;
   logout: () => Promise<void>;
 };
 
 export const AuthContext = createContext<AuthContextValue | null>(null);
 
-async function fetchRefresh(): Promise<{ accessToken: string; user?: AuthUser } | null> {
-  try {
-    const res = await fetch("/api/auth/refresh", {
-      method: "POST",
-      credentials: "include",
-    });
-    if (!res.ok) return null;
-    return res.json();
-  } catch {
-    return null;
+const RETRY_DELAYS_MS = [1000, 3000];
+
+async function restoreSession() {
+  let result = await renewSession();
+  for (const delay of RETRY_DELAYS_MS) {
+    if (result.status !== "unavailable") break;
+    await new Promise((resolve) => setTimeout(resolve, delay));
+    result = await renewSession();
   }
+  return result;
 }
 
 function getRedirectUrl(): string {
@@ -43,18 +46,28 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
+  const [connectionError, setConnectionError] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+
   // Silent refresh on boot
   useEffect(() => {
     let active = true;
-    fetchRefresh().then((data) => {
+    restoreSession().then((result) => {
       if (!active) return;
-      if (data) {
-        setAccessToken(data.accessToken);
-        if (data.user) setUser(data.user);
+      if (result.status === "ok") {
+        setAccessToken(result.accessToken);
+        if (result.user) setUser(result.user);
       }
+      setConnectionError(result.status === "unavailable");
       setIsLoading(false);
     });
     return () => { active = false; };
+  }, [attempt]);
+
+  const retry = useCallback(() => {
+    setIsLoading(true);
+    setConnectionError(false);
+    setAttempt((n) => n + 1);
   }, []);
 
   const login = useCallback(async (slug: string, identifier: string, password: string) => {
@@ -91,7 +104,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   return (
-    <AuthContext.Provider value={{ user, isLoading, login, logout }}>
+    <AuthContext.Provider value={{ user, isLoading, connectionError, retry, login, logout }}>
       {children}
     </AuthContext.Provider>
   );

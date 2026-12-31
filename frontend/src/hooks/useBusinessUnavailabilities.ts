@@ -16,7 +16,7 @@ export function useBusinessUnavailabilities() {
 export function useCreateBusinessUnavailability() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (data: { date: string; reason?: string | null; cancelConflicting?: boolean }) =>
+    mutationFn: (data: { date: string; reason?: string | null; cancelConflicting?: boolean; conflictIds?: string[] }) =>
       createBusinessUnavailability(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["business-unavailabilities"] });

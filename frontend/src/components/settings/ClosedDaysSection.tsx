@@ -28,7 +28,7 @@ export default function ClosedDaysSection() {
 
   const unavailabilities = data?.unavailabilities ?? [];
 
-  async function closeDay(data: { date: string; reason: string | null; cancelConflicting?: boolean }) {
+  async function closeDay(data: { date: string; reason: string | null; cancelConflicting?: boolean; conflictIds?: string[] }) {
     setError(null);
     try {
       await createMutation.mutateAsync(data);
@@ -57,7 +57,12 @@ export default function ClosedDaysSection() {
 
   function resolveConflicts(cancelConflicting: boolean) {
     if (!pendingConflicts) return;
-    closeDay({ date: pendingConflicts.date, reason: pendingConflicts.reason, cancelConflicting });
+    closeDay({
+      date: pendingConflicts.date,
+      reason: pendingConflicts.reason,
+      cancelConflicting,
+      conflictIds: pendingConflicts.conflicts.map((appt) => appt.id),
+    });
   }
 
   return (

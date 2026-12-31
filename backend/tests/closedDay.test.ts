@@ -39,7 +39,7 @@ function appointment(startAt: Date = fx.startAt, status: AppointmentStatus = "RE
   });
 }
 
-const close = (extra: { date?: string; reason?: string; cancelConflicting?: boolean } = {}) =>
+const close = (extra: { date?: string; reason?: string; cancelConflicting?: boolean; conflictIds?: string[] } = {}) =>
   createBusinessUnavailability(fx.business.id, { date, ...extra });
 
 const statusOf = async (id: string) => (await prisma.appointment.findUniqueOrThrow({ where: { id } })).status;
@@ -159,4 +159,55 @@ test("bloquear a un profesional avisa la hora argentina", async () => {
 
   expect(await statusOf(appt.id)).toBe("CANCELED");
   expect(canceled).toHaveBeenCalledWith("carla@test.com", expect.objectContaining({ time: "10:00" }));
+});
+
+test("no cancela un turno que entró después de mostrar la lista: vuelve a preguntar", async () => {
+  const seen = await appointment();
+  const later = await appointment(addMinutes(fx.startAt, 60));
+
+  await expect(close({ cancelConflicting: true, conflictIds: [seen.id] })).rejects.toMatchObject({
+    status: 409,
+    conflicts: [{ id: seen.id }, { id: later.id }],
+  });
+  expect(await closedDays()).toBe(0);
+  expect(await statusOf(seen.id)).toBe("RESERVED");
+  expect(canceled).not.toHaveBeenCalled();
+
+  await close({ cancelConflicting: true, conflictIds: [seen.id, later.id] });
+  expect(await statusOf(later.id)).toBe("CANCELED");
+});
+
+test("al bloquear a un profesional tampoco cancela lo que no se mostró", async () => {
+  const appt = await appointment();
+
+  await expect(
+    professionalService.createUnavailability({
+      businessId: fx.business.id,
+      professionalId: fx.professional.id,
+      startAt: fx.startAt,
+      endAt: addMinutes(fx.startAt, 60),
+      cancelConflicting: true,
+      conflictIds: [],
+    })
+  ).rejects.toMatchObject({ status: 409 });
+  expect(await statusOf(appt.id)).toBe("RESERVED");
+});
+
+test("si falla la cancelación, el día no queda cerrado", async () => {
+  await appointment();
+  vi.spyOn(prisma.appointment, "updateMany").mockImplementation((() => Promise.reject(new Error("db"))) as never);
+
+  await expect(close({ cancelConflicting: true })).rejects.toThrow();
+
+  expect(await closedDays()).toBe(0);
+  expect(canceled).not.toHaveBeenCalled();
+});
+
+test("un turno que ya empezó no se lista ni se cancela", async () => {
+  const started = addMinutes(new Date(), -10);
+  const appt = await appointment(started);
+
+  await close({ date: ymd(started), cancelConflicting: true });
+
+  expect(await statusOf(appt.id)).toBe("RESERVED");
 });

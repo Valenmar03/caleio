@@ -2,7 +2,7 @@ import type { Prisma } from "@prisma/client";
 import { DateTime } from "luxon";
 import { prisma } from "../db/prisma";
 import { normalizeSlug } from "./auth.service";
-import { findConflicts, conflictsError, cancelConflicts } from "./agendaConflicts.service";
+import { findConflicts, conflictsError, hasUnseen, markCanceled, notifyCanceled } from "./agendaConflicts.service";
 
 /**
  * Campos del negocio que se devuelven al frontend.
@@ -125,7 +125,7 @@ export async function getBusinessUnavailabilities(businessId: string) {
 
 export async function createBusinessUnavailability(
   businessId: string,
-  data: { date: string; reason?: string | null; cancelConflicting?: boolean }
+  data: { date: string; reason?: string | null; cancelConflicting?: boolean; conflictIds?: string[] }
 ) {
   const existing = await prisma.businessUnavailability.findUnique({
     where: { businessId_date: { businessId, date: data.date } },
@@ -139,20 +139,28 @@ export async function createBusinessUnavailability(
     select: { timezone: true },
   });
   const day = DateTime.fromISO(data.date, { zone: timezone }).startOf("day");
-  const conflicts = await findConflicts({
+  const inRange = await findConflicts({
     businessId,
-    // Lo que ya terminó no se cancela ni se le avisa a nadie.
-    from: new Date(Math.max(day.toMillis(), Date.now())),
+    from: day.toJSDate(),
     to: day.plus({ days: 1 }).toJSDate(),
   });
-  if (conflicts.length > 0 && data.cancelConflicting === undefined) throw conflictsError(conflicts);
+  // Lo que ya empezó no se cancela ni se le avisa a nadie.
+  const now = new Date();
+  const conflicts = inRange.filter((a) => a.startAt > now);
 
-  const unavailability = await prisma.businessUnavailability.create({
+  const { cancelConflicting } = data;
+  if (conflicts.length > 0 && (cancelConflicting === undefined || (cancelConflicting && hasUnseen(conflicts, data.conflictIds)))) {
+    throw conflictsError(conflicts);
+  }
+
+  const create = prisma.businessUnavailability.create({
     data: { businessId, date: data.date, reason: data.reason ?? null },
   });
-  if (data.cancelConflicting) {
-    await cancelConflicts({ businessId, conflicts, reason: data.reason ?? undefined });
-  }
+  if (!cancelConflicting) return create;
+
+  // Juntos: un día cerrado con los turnos sin cancelar no se podría reintentar.
+  const [unavailability] = await prisma.$transaction([create, markCanceled(businessId, conflicts)]);
+  await notifyCanceled({ businessId, conflicts, reason: data.reason ?? undefined });
   return unavailability;
 }
 

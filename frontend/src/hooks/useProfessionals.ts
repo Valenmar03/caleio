@@ -57,7 +57,7 @@ export function useProfessionalUnavailabilities(professionalId: string) {
 export function useCreateUnavailability(professionalId: string) {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (params: { startAt: string; endAt: string; reason?: string; cancelConflicting?: boolean }) =>
+    mutationFn: (params: { startAt: string; endAt: string; reason?: string; cancelConflicting?: boolean; conflictIds?: string[] }) =>
       createProfessionalUnavailability({ professionalId, ...params }),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["professional-unavailabilities", professionalId] });

@@ -173,7 +173,7 @@ export async function createProfessionalUnavailabilityHandler(req: Request, res:
   try {
     const { businessId } = req.user!;
     const { id } = req.params;
-    const { startAt, endAt, reason, cancelConflicting } = req.body;
+    const { startAt, endAt, reason, cancelConflicting, conflictIds } = req.body;
 
     if (!startAt || !endAt) {
       return res.status(400).json({ error: "startAt and endAt are required" });
@@ -193,6 +193,7 @@ export async function createProfessionalUnavailabilityHandler(req: Request, res:
       endAt: endDate,
       reason,
       cancelConflicting: cancelConflicting === undefined ? undefined : Boolean(cancelConflicting),
+      conflictIds,
     });
 
     return res.status(201).json({ unavailability });

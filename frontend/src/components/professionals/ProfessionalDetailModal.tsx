@@ -165,14 +165,20 @@ export default function ProfessionalDetailModal({
 
   const resolveConflicts = (cancelConflicting: boolean) => {
     if (!pendingConflicts) return;
+    const { conflicts, ...block } = pendingConflicts;
     createUnavailabilityMutation.mutate(
-      { ...pendingConflicts, cancelConflicting },
+      { ...block, cancelConflicting, conflictIds: conflicts.map((appt) => appt.id) },
       {
         onSuccess: () => {
           setPendingConflicts(null);
           setUnavailStart(""); setUnavailStartTime("09:00");
           setUnavailEnd(""); setUnavailEndTime("18:00");
           setUnavailReason(""); setUnavailError(null);
+        },
+        onError: (err: unknown) => {
+          // Entró un turno nuevo mientras decidía: se muestra la lista al día.
+          const body = (err as { body?: { conflicts?: ConflictingAppointment[] } }).body;
+          if (body?.conflicts?.length) setPendingConflicts({ ...block, conflicts: body.conflicts });
         },
       }
     );

@@ -1,7 +1,7 @@
 import { DateTime } from "luxon";
 import { prisma } from "../db/prisma";
 import { getActiveHolds } from "./pendingBooking.service";
-import { findConflicts, conflictsError, cancelConflicts } from "./agendaConflicts.service";
+import { findConflicts, conflictsError, hasUnseen, markCanceled, notifyCanceled } from "./agendaConflicts.service";
 
 function badRequest(message: string) {
   const err = new Error(message) as Error & { status?: number };
@@ -321,8 +321,9 @@ export class ProfessionalService {
     endAt: Date;
     reason?: string;
     cancelConflicting?: boolean;
+    conflictIds?: string[];
   }) {
-    const { businessId, professionalId, startAt, endAt, reason, cancelConflicting } = params;
+    const { businessId, professionalId, startAt, endAt, reason, cancelConflicting, conflictIds } = params;
 
     const professional = await prisma.professional.findFirst({
       where: { id: professionalId, businessId },
@@ -333,10 +334,13 @@ export class ProfessionalService {
 
     const conflicting = await findConflicts({ businessId, professionalId, from: startAt, to: endAt });
 
-    if (conflicting.length > 0 && cancelConflicting === undefined) throw conflictsError(conflicting);
+    if (conflicting.length > 0 && (cancelConflicting === undefined || (cancelConflicting && hasUnseen(conflicting, conflictIds)))) {
+      throw conflictsError(conflicting);
+    }
 
     if (cancelConflicting === true) {
-      await cancelConflicts({ businessId, conflicts: conflicting, reason });
+      await markCanceled(businessId, conflicting);
+      await notifyCanceled({ businessId, conflicts: conflicting, reason });
     }
 
     return prisma.professionalUnavailability.create({

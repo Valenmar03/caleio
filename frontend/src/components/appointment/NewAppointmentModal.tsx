@@ -144,6 +144,12 @@ export default function NewAppointmentModal({
     },
   });
 
+  // El modal no se desmonta: sin esto, la próxima apertura arranca como "ya creado".
+  const { reset: resetMutation } = mutation;
+  useEffect(() => {
+    if (!open) resetMutation();
+  }, [open, resetMutation]);
+
   const selectedServicePrice = useMemo(() => {
     if (!serviceId) return null;
     const item = professionalServices.find((i) => i.service.id === serviceId);
@@ -437,7 +443,8 @@ export default function NewAppointmentModal({
             </div>
           ) : (
             <>
-              {preferredTime && !selectedSlot && (
+              {/* Al crear el turno esa hora deja de estar libre: no es un aviso para mostrar. */}
+              {preferredTime && !selectedSlot && !mutation.isPending && !mutation.isSuccess && (
                 <p className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
                   Las {preferredTime} no están disponibles para este servicio. Elegí otro horario.
                 </p>

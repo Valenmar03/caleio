@@ -35,8 +35,8 @@ export async function getBusinessUnavailabilitiesHandler(req: Request, res: Resp
 export async function createBusinessUnavailabilityHandler(req: Request, res: Response) {
   try {
     const { businessId } = req.user!;
-    const { date, reason, cancelConflicting } = req.body;
-    const unavailability = await createBusinessUnavailability(businessId, { date, reason, cancelConflicting });
+    const { date, reason, cancelConflicting, conflictIds } = req.body;
+    const unavailability = await createBusinessUnavailability(businessId, { date, reason, cancelConflicting, conflictIds });
     return res.status(201).json({ unavailability });
   } catch (err: any) {
     if (err?.status === 409 && err?.conflicts) {

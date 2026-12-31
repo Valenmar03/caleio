@@ -35,14 +35,21 @@ export function conflictsError(conflicts: AgendaConflict[]) {
   return err;
 }
 
-export async function cancelConflicts(p: { businessId: string; conflicts: AgendaConflict[]; reason?: string }) {
-  const { businessId, conflicts, reason } = p;
-  if (conflicts.length === 0) return;
+/** Si entre que se mostró la lista y se confirmó entró otro turno, hay que volver a preguntar. */
+export function hasUnseen(conflicts: AgendaConflict[], seenIds?: string[]) {
+  return !!seenIds && conflicts.some((a) => !seenIds.includes(a.id));
+}
 
-  await prisma.appointment.updateMany({
+export function markCanceled(businessId: string, conflicts: AgendaConflict[]) {
+  return prisma.appointment.updateMany({
     where: { businessId, id: { in: conflicts.map((a) => a.id) } },
     data: { status: "CANCELED" },
   });
+}
+
+export async function notifyCanceled(p: { businessId: string; conflicts: AgendaConflict[]; reason?: string }) {
+  const { businessId, conflicts, reason } = p;
+  if (conflicts.length === 0) return;
 
   const biz = await prisma.business.findUnique({
     where: { id: businessId },

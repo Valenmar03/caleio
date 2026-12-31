@@ -7,7 +7,12 @@ export type SessionResult =
 
 async function requestRefresh(): Promise<SessionResult> {
   try {
-    const res = await fetch("/api/auth/refresh", { method: "POST", credentials: "include" });
+    const res = await fetch("/api/auth/refresh", {
+      method: "POST",
+      credentials: "include",
+      // Un pedido colgado trabaría la renovación en todas las pestañas.
+      signal: AbortSignal.timeout?.(20_000),
+    });
     if (res.status === 401) return { status: "expired" };
     if (!res.ok) return { status: "unavailable" };
     const data = await res.json();

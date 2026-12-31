@@ -125,6 +125,7 @@ export function createProfessionalUnavailability(params: {
   endAt: string;
   reason?: string;
   cancelConflicting?: boolean;
+  conflictIds?: string[];
 }) {
   return apiFetch<{ unavailability: ProfessionalUnavailability }>(
     `/professionals/${params.professionalId}/unavailabilities`,
@@ -135,6 +136,7 @@ export function createProfessionalUnavailability(params: {
         endAt: params.endAt,
         reason: params.reason,
         cancelConflicting: params.cancelConflicting,
+        conflictIds: params.conflictIds,
       }),
     }
   );

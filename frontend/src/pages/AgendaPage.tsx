@@ -59,7 +59,8 @@ export default function AgendaPage() {
       useState(false);
    const [prefillSlot, setPrefillSlot] = useState<{
       date: string;
-      time: string;
+      time?: string;
+      professionalId?: string;
    } | null>(null);
    const [selectedAppointment, setSelectedAppointment] =
       useState<AgendaAppointment | null>(null);
@@ -132,7 +133,6 @@ export default function AgendaPage() {
    const handleNewAppointment = () => {
       setPrefillSlot({
          date: format(currentDate, "yyyy-MM-dd"),
-         time: "09:00",
       });
       setShowNewAppointmentModal(true);
    };
@@ -140,10 +140,12 @@ export default function AgendaPage() {
    const handleSlotClick = (
       date: Date,
       time: string,
+      professionalId?: string,
     ) => {
       setPrefillSlot({
         date: format(date, "yyyy-MM-dd"),
         time,
+        professionalId,
       });
 
       setShowNewAppointmentModal(true);
@@ -313,6 +315,7 @@ export default function AgendaPage() {
                         setSelectedProfessionalId={setSelectedProfessionalId}
                         handleSlotClick={handleSlotClick}
                         handleAppointmentClick={handleAppointmentClick}
+                        onNewAppointment={handleNewAppointment}
                      />
                   </div>
 
@@ -360,9 +363,7 @@ export default function AgendaPage() {
             professionalId={
                isPro && user?.professionalId
                   ? user.professionalId
-                  : selectedProfessionalId === "all"
-                  ? undefined
-                  : selectedProfessionalId
+                  : (prefillSlot?.professionalId ?? effectiveProfessionalId)
             }
             lockProfessional={isPro}
             date={prefillSlot?.date}

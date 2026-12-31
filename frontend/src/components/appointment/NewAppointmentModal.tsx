@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { format, parseISO } from "date-fns";
+import { format } from "date-fns";
 import { Check, ChevronDown, Plus, Search, X } from "lucide-react";
 import CustomSelect from "../ui/CustomSelect";
 import CustomDatePicker from "../ui/CustomDatePicker";
@@ -42,7 +42,7 @@ export default function NewAppointmentModal({
 
   const [selectedProfessionalId, setSelectedProfessionalId] = useState("");
   const [serviceId, setServiceId] = useState("");
-  const [selectedStartAt, setSelectedStartAt] = useState<string>("");
+  const [preferredTime, setPreferredTime] = useState(""); // "HH:mm"
   const [selectedDate, setSelectedDate] = useState("");
 
   const [withDeposit, setWithDeposit] = useState(false);
@@ -73,7 +73,7 @@ export default function NewAppointmentModal({
       setClientComboboxOpen(false);
       setSelectedProfessionalId("");
       setServiceId("");
-      setSelectedStartAt("");
+      setPreferredTime("");
       setSelectedDate("");
       setWithDeposit(false);
       setDepositAmount("");
@@ -86,12 +86,7 @@ export default function NewAppointmentModal({
     setServiceId("");
     setSelectedDate(date ?? format(new Date(), "yyyy-MM-dd"));
 
-    if (date && time && professionalId) {
-      const localIso = `${date}T${time}:00:00-03:00`;
-      setSelectedStartAt(localIso);
-    } else {
-      setSelectedStartAt("");
-    }
+    setPreferredTime(time ?? "");
   }, [open, date, time, professionalId]);
 
   useEffect(() => {
@@ -113,6 +108,8 @@ export default function NewAppointmentModal({
   const professionals = (professionalsData?.professionals ?? []).filter((p) => p.active);
   const professionalServices = professionalServicesData?.services ?? [];
   const slots = availabilityData?.slots ?? [];
+  // El horario elegido sale de la lista: si esa hora no está libre no hay ninguno marcado.
+  const selectedSlot = slots.find((slot) => slot.label === preferredTime) ?? null;
 
   const selectedClient = useMemo(
     () => clients.find((client) => client.id === clientId),
@@ -133,26 +130,8 @@ export default function NewAppointmentModal({
 
     if (!serviceStillExists) {
       setServiceId("");
-      setSelectedStartAt("");
     }
   }, [serviceId, professionalServices]);
-
-  useEffect(() => {
-    if (!serviceId) return;
-
-    if (!selectedStartAt && slots.length > 0) {
-      setSelectedStartAt(slots[0].startAt);
-    }
-  }, [serviceId, slots, selectedStartAt]);
-
-  const selectedSlotLabel = useMemo(() => {
-    if (!selectedStartAt) return "";
-    try {
-      return format(parseISO(selectedStartAt), "HH:mm");
-    } catch {
-      return "";
-    }
-  }, [selectedStartAt]);
 
   const mutation = useMutation({
     mutationFn: createAppointment,
@@ -186,18 +165,18 @@ export default function NewAppointmentModal({
     !!selectedProfessionalId &&
     !!clientId &&
     !!serviceId &&
-    !!selectedStartAt &&
+    !!selectedSlot &&
     depositValid &&
     !mutation.isPending;
 
   const handleSubmit = () => {
-    if (!canSubmit) return;
+    if (!canSubmit || !selectedSlot) return;
 
     mutation.mutate({
       professionalId: selectedProfessionalId,
       clientId,
       serviceId,
-      startAt: selectedStartAt,
+      startAt: selectedSlot.startAt,
       ...(withDeposit && depositMethod && {
         depositAmount: parsedDepositAmount,
         depositMethod,
@@ -229,22 +208,6 @@ export default function NewAppointmentModal({
   const handleProfessionalChange = (nextProfessionalId: string) => {
     setSelectedProfessionalId(nextProfessionalId);
     setServiceId("");
-    setSelectedStartAt("");
-
-    if (!selectedDate || !time) return;
-
-    const localIso = `${selectedDate}T${time}:00:00-03:00`;
-    setSelectedStartAt(localIso);
-  };
-
-  const handleDateChange = (nextDate: string) => {
-    setSelectedDate(nextDate);
-    setSelectedStartAt("");
-
-    if (!nextDate || !time || !selectedProfessionalId) return;
-
-    const localIso = `${nextDate}T${time}:00:00-03:00`;
-    setSelectedStartAt(localIso);
   };
 
     const professionalOptions = useMemo(
@@ -426,10 +389,7 @@ export default function NewAppointmentModal({
               : "Seleccionar servicio"
           }
           value={serviceId}
-          onChange={(nextServiceId) => {
-            setServiceId(nextServiceId);
-            setSelectedStartAt("");
-          }}
+          onChange={setServiceId}
           options={serviceOptions}
           disabled={!selectedProfessionalId}
           loading={professionalServicesLoading}
@@ -445,7 +405,7 @@ export default function NewAppointmentModal({
         <CustomDatePicker
           label="Fecha"
           value={selectedDate}
-          onChange={handleDateChange}
+          onChange={setSelectedDate}
           color="teal"
         />
 
@@ -476,15 +436,21 @@ export default function NewAppointmentModal({
               No hay horarios disponibles para ese día.
             </div>
           ) : (
-            <div className="flex flex-wrap gap-2">
+            <>
+              {preferredTime && !selectedSlot && (
+                <p className="mb-2 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-800">
+                  Las {preferredTime} no están disponibles para este servicio. Elegí otro horario.
+                </p>
+              )}
+              <div className="flex flex-wrap gap-2">
               {slots.map((slot) => {
-                const isSelected = selectedStartAt === slot.startAt;
+                const isSelected = selectedSlot?.startAt === slot.startAt;
 
                 return (
                   <button
                     key={slot.startAt}
                     type="button"
-                    onClick={() => setSelectedStartAt(slot.startAt)}
+                    onClick={() => setPreferredTime(slot.label)}
                     className={`rounded-lg border px-3 py-2 text-sm transition-colors ${
                       isSelected
                         ? "border-teal-600 bg-teal-50 text-teal-700"
@@ -495,15 +461,16 @@ export default function NewAppointmentModal({
                   </button>
                 );
               })}
-            </div>
+              </div>
+            </>
           )}
         </div>
 
-        {selectedSlotLabel && (
+        {selectedSlot && (
           <div className="rounded-xl border border-teal-100 bg-teal-50 px-4 py-3">
             <p className="text-sm text-teal-800">
               Horario seleccionado:{" "}
-              <span className="font-semibold">{selectedSlotLabel}</span>
+              <span className="font-semibold">{selectedSlot.label}</span>
             </p>
           </div>
         )}

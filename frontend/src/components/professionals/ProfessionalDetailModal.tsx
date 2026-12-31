@@ -11,6 +11,7 @@ import { useProfessionalServices, useUpdateProfessionalServices } from "../../ho
 import { useProfessionalSchedule } from "../../hooks/useProfessionalSchedule";
 import { useServices } from "../../hooks/useServices";
 import type { Professional, ConflictingAppointment } from "../../types/entities";
+import AppointmentConflictsDialog from "../appointment/AppointmentConflictsDialog";
 import { useUpdateProfessional, useProfessionalUnavailabilities, useCreateUnavailability, useDeleteUnavailability } from "../../hooks/useProfessionals";
 import { PROFESSIONAL_COLORS } from "./professionalColors";
 
@@ -161,6 +162,21 @@ export default function ProfessionalDetailModal({
     endAt: string;
     reason?: string;
   } | null>(null);
+
+  const resolveConflicts = (cancelConflicting: boolean) => {
+    if (!pendingConflicts) return;
+    createUnavailabilityMutation.mutate(
+      { ...pendingConflicts, cancelConflicting },
+      {
+        onSuccess: () => {
+          setPendingConflicts(null);
+          setUnavailStart(""); setUnavailStartTime("09:00");
+          setUnavailEnd(""); setUnavailEndTime("18:00");
+          setUnavailReason(""); setUnavailError(null);
+        },
+      }
+    );
+  };
 
   useEffect(() => {
     if (!open || !professional) return;
@@ -779,80 +795,17 @@ export default function ProfessionalDetailModal({
         </div>
       )}
 
-      {/* Dialog de conflictos */}
       {pendingConflicts && (
-        <div className="fixed inset-0 z-300 flex items-center justify-center p-4">
-          <div className="absolute inset-0 bg-slate-900/50" onClick={() => setPendingConflicts(null)} />
-          <div className="relative z-10 w-full max-w-md rounded-2xl border border-slate-200 bg-white p-5 shadow-2xl">
-            <h3 className="text-base font-semibold text-slate-900 mb-1">
-              Turnos en el período bloqueado
-            </h3>
-            <p className="text-sm text-slate-500 mb-4">
-              Hay {pendingConflicts.conflicts.length} turno{pendingConflicts.conflicts.length > 1 ? "s" : ""} activo{pendingConflicts.conflicts.length > 1 ? "s" : ""} en ese rango. ¿Qué querés hacer con ellos?
-            </p>
-
-            <div className="space-y-2 mb-5 max-h-48 overflow-y-auto">
-              {pendingConflicts.conflicts.map((appt) => (
-                <div key={appt.id} className="flex items-center justify-between rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-                  <div>
-                    <p className="text-sm font-medium text-slate-700">{appt.client.fullName}</p>
-                    <p className="text-xs text-slate-400">{appt.service.name} · {format(new Date(appt.startAt), "dd/MM HH:mm")} – {format(new Date(appt.endAt), "HH:mm")}</p>
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="flex flex-col gap-2">
-              <button
-                type="button"
-                disabled={createUnavailabilityMutation.isPending}
-                onClick={() => {
-                  createUnavailabilityMutation.mutate(
-                    { ...pendingConflicts, cancelConflicting: true },
-                    {
-                      onSuccess: () => {
-                        setPendingConflicts(null);
-                        setUnavailStart(""); setUnavailStartTime("09:00");
-                        setUnavailEnd(""); setUnavailEndTime("18:00");
-                        setUnavailReason(""); setUnavailError(null);
-                      },
-                    }
-                  );
-                }}
-                className="w-full rounded-xl bg-red-50 px-4 py-2.5 text-sm font-medium text-red-700 hover:bg-red-100 disabled:opacity-50 transition-colors"
-              >
-                Cancelar los {pendingConflicts.conflicts.length} turno{pendingConflicts.conflicts.length > 1 ? "s" : ""} y crear bloqueo
-              </button>
-              <button
-                type="button"
-                disabled={createUnavailabilityMutation.isPending}
-                onClick={() => {
-                  createUnavailabilityMutation.mutate(
-                    { ...pendingConflicts, cancelConflicting: false },
-                    {
-                      onSuccess: () => {
-                        setPendingConflicts(null);
-                        setUnavailStart(""); setUnavailStartTime("09:00");
-                        setUnavailEnd(""); setUnavailEndTime("18:00");
-                        setUnavailReason(""); setUnavailError(null);
-                      },
-                    }
-                  );
-                }}
-                className="w-full rounded-xl bg-slate-100 px-4 py-2.5 text-sm font-medium text-slate-700 hover:bg-slate-200 disabled:opacity-50 transition-colors"
-              >
-                Crear bloqueo sin tocar los turnos
-              </button>
-              <button
-                type="button"
-                onClick={() => setPendingConflicts(null)}
-                className="w-full rounded-xl px-4 py-2 text-sm text-slate-400 hover:text-slate-600 transition-colors"
-              >
-                Cancelar
-              </button>
-            </div>
-          </div>
-        </div>
+        <AppointmentConflictsDialog
+          title="Turnos en el período bloqueado"
+          conflicts={pendingConflicts.conflicts}
+          pending={createUnavailabilityMutation.isPending}
+          cancelLabel={`Cancelar los ${pendingConflicts.conflicts.length} turno${pendingConflicts.conflicts.length > 1 ? "s" : ""} y crear bloqueo`}
+          keepLabel="Crear bloqueo sin tocar los turnos"
+          onCancelAppointments={() => resolveConflicts(true)}
+          onKeepAppointments={() => resolveConflicts(false)}
+          onClose={() => setPendingConflicts(null)}
+        />
       )}
     </Modal>
   );

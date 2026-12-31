@@ -16,10 +16,12 @@ export function useBusinessUnavailabilities() {
 export function useCreateBusinessUnavailability() {
   const queryClient = useQueryClient();
   return useMutation({
-    mutationFn: (data: { date: string; reason?: string | null }) =>
+    mutationFn: (data: { date: string; reason?: string | null; cancelConflicting?: boolean }) =>
       createBusinessUnavailability(data),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["business-unavailabilities"] });
+      queryClient.invalidateQueries({ queryKey: ["agenda"] });
+      queryClient.invalidateQueries({ queryKey: ["availability"] });
     },
   });
 }

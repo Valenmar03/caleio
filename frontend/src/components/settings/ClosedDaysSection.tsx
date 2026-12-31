@@ -8,6 +8,8 @@ import {
   useDeleteBusinessUnavailability,
 } from "../../hooks/useBusinessUnavailabilities";
 import CustomDatePicker from "../ui/CustomDatePicker";
+import AppointmentConflictsDialog from "../appointment/AppointmentConflictsDialog";
+import type { ConflictingAppointment } from "../../types/entities";
 
 export default function ClosedDaysSection() {
   const { data, isLoading } = useBusinessUnavailabilities();
@@ -18,22 +20,44 @@ export default function ClosedDaysSection() {
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
 
+  const [pendingConflicts, setPendingConflicts] = useState<{
+    conflicts: ConflictingAppointment[];
+    date: string;
+    reason: string | null;
+  } | null>(null);
+
   const unavailabilities = data?.unavailabilities ?? [];
 
-  async function handleAdd() {
-    if (!date) return;
+  async function closeDay(data: { date: string; reason: string | null; cancelConflicting?: boolean }) {
     setError(null);
     try {
-      await createMutation.mutateAsync({ date, reason: reason.trim() || null });
+      await createMutation.mutateAsync(data);
       setDate("");
       setReason("");
+      setPendingConflicts(null);
     } catch (err: any) {
-      if ((err as any)?.body?.error === "DATE_ALREADY_CLOSED") {
+      const body = err?.body as { error?: string; conflicts?: ConflictingAppointment[] } | undefined;
+      if (body?.conflicts?.length) {
+        setPendingConflicts({ conflicts: body.conflicts, date: data.date, reason: data.reason });
+        return;
+      }
+      setPendingConflicts(null);
+      if (body?.error === "DATE_ALREADY_CLOSED") {
         setError("Ya existe un cierre para esa fecha.");
       } else {
         setError(err?.message ?? "Error al guardar");
       }
     }
+  }
+
+  function handleAdd() {
+    if (!date) return;
+    closeDay({ date, reason: reason.trim() || null });
+  }
+
+  function resolveConflicts(cancelConflicting: boolean) {
+    if (!pendingConflicts) return;
+    closeDay({ date: pendingConflicts.date, reason: pendingConflicts.reason, cancelConflicting });
   }
 
   return (
@@ -112,6 +136,19 @@ export default function ClosedDaysSection() {
           </ul>
         )}
       </div>
+
+      {pendingConflicts && (
+        <AppointmentConflictsDialog
+          title="Turnos en el día que querés cerrar"
+          conflicts={pendingConflicts.conflicts}
+          pending={createMutation.isPending}
+          cancelLabel="Cancelar los turnos y cerrar el día"
+          keepLabel="Cerrar el día sin tocar los turnos"
+          onCancelAppointments={() => resolveConflicts(true)}
+          onKeepAppointments={() => resolveConflicts(false)}
+          onClose={() => setPendingConflicts(null)}
+        />
+      )}
     </div>
   );
 }

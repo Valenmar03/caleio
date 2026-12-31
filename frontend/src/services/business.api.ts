@@ -23,7 +23,7 @@ export function getBusinessUnavailabilities() {
   return apiFetch<{ unavailabilities: BusinessUnavailability[] }>("/business/unavailabilities");
 }
 
-export function createBusinessUnavailability(data: { date: string; reason?: string | null }) {
+export function createBusinessUnavailability(data: { date: string; reason?: string | null; cancelConflicting?: boolean }) {
   return apiFetch<{ unavailability: BusinessUnavailability }>("/business/unavailabilities", {
     method: "POST",
     body: JSON.stringify(data),

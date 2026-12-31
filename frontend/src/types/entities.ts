@@ -278,6 +278,7 @@ export type ConflictingAppointment = {
   id: string;
   startAt: string;
   endAt: string;
+  status: AppointmentStatus;
   client: { fullName: string };
   service: { name: string };
 };

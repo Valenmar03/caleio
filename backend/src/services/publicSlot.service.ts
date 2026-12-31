@@ -1,4 +1,6 @@
+import type { Prisma } from "@prisma/client";
 import { DateTime } from "luxon";
+import { getActiveHolds } from "./pendingBooking.service";
 import { ProfessionalService } from "./professionals.service";
 import { SLOT_TAKEN } from "./appointments.service";
 
@@ -48,4 +50,27 @@ export async function findFreeProfessionals(p: {
   );
 
   return free.filter((id): id is string => id !== null);
+}
+
+/**
+ * Última mirada antes de ocupar el horario, ya con el lock del profesional: entre
+ * findFreeProfessionals y este momento puede haber entrado otra reserva.
+ */
+export async function isStillFree(
+  db: Prisma.TransactionClient,
+  p: { businessId: string; professionalId: string; startAt: Date; endAt: Date }
+) {
+  const { businessId, professionalId, startAt, endAt } = p;
+  const overlaps = { businessId, professionalId, startAt: { lt: endAt }, endAt: { gt: startAt } };
+
+  const appointment = await db.appointment.findFirst({
+    where: { ...overlaps, status: { in: ["PENDING_PAYMENT", "RESERVED", "DEPOSIT_PAID"] } },
+    select: { id: true },
+  });
+  if (appointment) return false;
+
+  if (await db.professionalUnavailability.findFirst({ where: overlaps, select: { id: true } })) return false;
+
+  const holds = await getActiveHolds({ businessId, professionalIds: [professionalId], from: startAt, to: endAt, db });
+  return holds.length === 0;
 }

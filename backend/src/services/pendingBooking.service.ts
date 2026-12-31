@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../db/prisma";
 
 /** Minutos que una reserva sin pagar retiene su horario. */
@@ -14,10 +15,12 @@ export async function getActiveHolds(params: {
   from: Date;
   to: Date;
   now?: Date;
+  /** La transacción de quien llama, cuando ya tiene el lock del profesional. */
+  db?: Prisma.TransactionClient;
 }): Promise<{ professionalId: string; startAt: Date; endAt: Date }[]> {
-  const { businessId, professionalIds, from, to, now = new Date() } = params;
+  const { businessId, professionalIds, from, to, now = new Date(), db = prisma } = params;
 
-  const pending = await prisma.pendingBooking.findMany({
+  const pending = await db.pendingBooking.findMany({
     where: {
       businessId,
       professionalId: { in: professionalIds },
@@ -31,7 +34,7 @@ export async function getActiveHolds(params: {
   if (pending.length === 0) return [];
 
   // PendingBooking no tiene relación con Service: la duración se busca aparte.
-  const services = await prisma.service.findMany({
+  const services = await db.service.findMany({
     where: { id: { in: pending.map((p) => p.serviceId) } },
     select: { id: true, durationMin: true },
   });

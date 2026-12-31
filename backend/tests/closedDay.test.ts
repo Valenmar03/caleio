@@ -211,3 +211,46 @@ test("un turno que ya empezó no se lista ni se cancela", async () => {
 
   expect(await statusOf(appt.id)).toBe("RESERVED");
 });
+
+const block = (extra: { startAt?: Date; endAt?: Date; cancelConflicting?: boolean } = {}) =>
+  professionalService.createUnavailability({
+    businessId: fx.business.id,
+    professionalId: fx.professional.id,
+    startAt: fx.startAt,
+    endAt: addMinutes(fx.startAt, 60),
+    ...extra,
+  });
+
+test("bloquear a un profesional no cancela lo que ya empezó o terminó", async () => {
+  const done = await appointment(addMinutes(new Date(), -180));
+  const inProgress = await appointment(addMinutes(new Date(), -10));
+
+  await block({ startAt: addMinutes(new Date(), -240), endAt: addMinutes(new Date(), 60), cancelConflicting: true });
+
+  expect(await statusOf(done.id)).toBe("RESERVED");
+  expect(await statusOf(inProgress.id)).toBe("RESERVED");
+  expect(canceled).not.toHaveBeenCalled();
+});
+
+test("si falla el alta del bloqueo, no se cancela ni se avisa", async () => {
+  const appt = await appointment();
+  vi.spyOn(prisma.professionalUnavailability, "create").mockImplementation((() => Promise.reject(new Error("db"))) as never);
+
+  await expect(block({ cancelConflicting: true })).rejects.toThrow();
+
+  expect(await statusOf(appt.id)).toBe("RESERVED");
+  expect(canceled).not.toHaveBeenCalled();
+});
+
+test("la lista dice a quién le va a llegar el aviso", async () => {
+  await appointment();
+
+  await expect(close()).rejects.toMatchObject({ conflicts: [{ willNotify: true }] });
+
+  await prisma.client.update({ where: { id: fx.client.id }, data: { email: null } });
+  await expect(close()).rejects.toMatchObject({ conflicts: [{ willNotify: false }] });
+
+  await prisma.client.update({ where: { id: fx.client.id }, data: { email: "carla@test.com" } });
+  await prisma.business.update({ where: { id: fx.business.id }, data: { emailNotificationsEnabled: false } });
+  await expect(block()).rejects.toMatchObject({ conflicts: [{ willNotify: false }] });
+});

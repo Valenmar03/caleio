@@ -279,8 +279,10 @@ export type ConflictingAppointment = {
   startAt: string;
   endAt: string;
   status: AppointmentStatus;
-  client: { fullName: string };
+  client: { fullName: string; email?: string | null };
   service: { name: string };
+  /** Si al cancelarlo le llega el aviso por email. */
+  willNotify: boolean;
 };
 
 

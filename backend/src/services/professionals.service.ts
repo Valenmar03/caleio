@@ -338,14 +338,15 @@ export class ProfessionalService {
       throw conflictsError(conflicting);
     }
 
-    if (cancelConflicting === true) {
-      await markCanceled(businessId, conflicting);
-      await notifyCanceled({ businessId, conflicts: conflicting, reason });
-    }
-
-    return prisma.professionalUnavailability.create({
+    const create = prisma.professionalUnavailability.create({
       data: { businessId, professionalId, startAt, endAt, reason: reason ?? null },
     });
+    if (!cancelConflicting) return create;
+
+    // Juntos: si falla el alta del bloqueo, nadie queda cancelado ni avisado.
+    const [unavailability] = await prisma.$transaction([create, markCanceled(businessId, conflicting)]);
+    await notifyCanceled({ businessId, conflicts: conflicting, reason });
+    return unavailability;
   }
 
   async deleteUnavailability(params: {

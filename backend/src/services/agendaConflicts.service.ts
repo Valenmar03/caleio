@@ -3,13 +3,19 @@ import { sendAppointmentCanceled } from "./email.service";
 import { formatWaDate, formatWaTime } from "./whatsapp.service";
 
 /** Turnos que quedan adentro de un rango en el que el local o el profesional no van a atender. */
-export function findConflicts(p: { businessId: string; professionalId?: string; from: Date; to: Date }) {
-  return prisma.appointment.findMany({
+export async function findConflicts(p: { businessId: string; professionalId?: string; from: Date; to: Date }) {
+  const { emailNotificationsEnabled } = await prisma.business.findUniqueOrThrow({
+    where: { id: p.businessId },
+    select: { emailNotificationsEnabled: true },
+  });
+
+  const appointments = await prisma.appointment.findMany({
     where: {
       businessId: p.businessId,
       professionalId: p.professionalId,
       status: { in: ["PENDING_PAYMENT", "RESERVED", "DEPOSIT_PAID"] },
-      startAt: { lt: p.to },
+      // Lo que ya empezó no se cancela ni se le avisa a nadie.
+      startAt: { lt: p.to, gt: new Date() },
       endAt: { gt: p.from },
     },
     select: {
@@ -23,6 +29,11 @@ export function findConflicts(p: { businessId: string; professionalId?: string; 
     },
     orderBy: { startAt: "asc" },
   });
+
+  return appointments.map((appt) => ({
+    ...appt,
+    willNotify: emailNotificationsEnabled && !!appt.client.email,
+  }));
 }
 
 export type AgendaConflict = Awaited<ReturnType<typeof findConflicts>>[number];
@@ -53,13 +64,13 @@ export async function notifyCanceled(p: { businessId: string; conflicts: AgendaC
 
   const biz = await prisma.business.findUnique({
     where: { id: businessId },
-    select: { name: true, emailNotificationsEnabled: true, timezone: true },
+    select: { name: true, timezone: true },
   });
-  if (!biz?.emailNotificationsEnabled) return;
+  if (!biz) return;
 
   // Sin esperar los envíos.
   for (const appt of conflicts) {
-    if (!appt.client.email) continue;
+    if (!appt.willNotify || !appt.client.email) continue;
     sendAppointmentCanceled(appt.client.email, {
       clientName: appt.client.fullName,
       professionalName: appt.professional?.name ?? "",

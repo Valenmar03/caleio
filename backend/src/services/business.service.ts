@@ -139,14 +139,11 @@ export async function createBusinessUnavailability(
     select: { timezone: true },
   });
   const day = DateTime.fromISO(data.date, { zone: timezone }).startOf("day");
-  const inRange = await findConflicts({
+  const conflicts = await findConflicts({
     businessId,
     from: day.toJSDate(),
     to: day.plus({ days: 1 }).toJSDate(),
   });
-  // Lo que ya empezó no se cancela ni se le avisa a nadie.
-  const now = new Date();
-  const conflicts = inRange.filter((a) => a.startAt > now);
 
   const { cancelConflicting } = data;
   if (conflicts.length > 0 && (cancelConflicting === undefined || (cancelConflicting && hasUnseen(conflicts, data.conflictIds)))) {

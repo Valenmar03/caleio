@@ -24,6 +24,9 @@ export default function AppointmentConflictsDialog({
   onClose,
 }: Props) {
   const plural = conflicts.length > 1 ? "s" : "";
+  const withoutEmail = conflicts.some((appt) => !appt.client.email);
+  // Tiene email pero no le va a llegar: el negocio apagó las notificaciones.
+  const notificationsOff = conflicts.some((appt) => appt.client.email && !appt.willNotify);
   const hasPaidDeposit = conflicts.some((appt) => appt.status === "DEPOSIT_PAID");
 
   return (
@@ -47,14 +50,29 @@ export default function AppointmentConflictsDialog({
                 <p className="text-sm font-medium text-slate-700">{appt.client.fullName}</p>
                 <p className="text-xs text-slate-400">{appt.service.name} · {format(new Date(appt.startAt), "dd/MM HH:mm")} – {format(new Date(appt.endAt), "HH:mm")}</p>
               </div>
-              {appt.status === "DEPOSIT_PAID" && (
-                <span className="shrink-0 rounded-md border border-amber-200 bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-700">
-                  Seña paga
-                </span>
-              )}
+              <div className="flex shrink-0 flex-col items-end gap-1">
+                {appt.status === "DEPOSIT_PAID" && (
+                  <span className="rounded-md border border-amber-200 bg-amber-100 px-2 py-0.5 text-xs font-medium text-amber-700">
+                    Seña paga
+                  </span>
+                )}
+                {!appt.client.email && (
+                  <span className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-xs font-medium text-slate-500">
+                    Sin email
+                  </span>
+                )}
+              </div>
             </div>
           ))}
         </div>
+
+        {(notificationsOff || withoutEmail) && (
+          <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
+            {notificationsOff
+              ? "Las notificaciones por email están apagadas: si cancelás, avisales vos."
+              : "A quienes no tienen email avisales vos."}
+          </p>
+        )}
 
         {hasPaidDeposit && (
           <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">

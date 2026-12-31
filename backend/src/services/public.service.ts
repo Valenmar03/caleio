@@ -1,7 +1,9 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../db/prisma";
 import { ProfessionalService } from "./professionals.service";
 import { AppointmentService, SLOT_TAKEN } from "./appointments.service";
-import { findFreeProfessionals, slotTakenError } from "./publicSlot.service";
+import { findFreeProfessionals, isStillFree, slotTakenError } from "./publicSlot.service";
+import { withProfessionalLock } from "./professionalLock";
 import { confirmDepositPayment } from "./deposit.service";
 import { CHECKOUT_MINUTES, createMPPreference } from "./mercadopago.service";
 import { sendTemplate, formatWaDate, formatWaTime } from "./whatsapp.service";
@@ -219,7 +221,7 @@ export async function createPublicAppointment(
     professionalIds: candidateIds,
   });
   if (free.length === 0) throw slotTakenError();
-  const professionalId = free[Math.floor(Math.random() * free.length)];
+  const endDate = new Date(startDate.getTime() + service.durationMin * 60_000);
 
   // ── Client upsert ─────────────────────────────────────────────────────────
   // En un solo paso: dos reservas a la vez con el mismo teléfono no pueden chocar.
@@ -236,20 +238,41 @@ export async function createPublicAppointment(
 
   const needsDeposit = !!(business.mpAccessToken && service.requiresDeposit && service.depositPercent);
 
+  // En orden al azar: si a uno se lo ganan, se prueba con el siguiente libre.
+  const shuffled = free
+    .map((id) => ({ id, order: Math.random() }))
+    .sort((a, b) => a.order - b.order)
+    .map((item) => item.id);
+
+  /** Ocupa el horario con el primero que lo siga teniendo libre. */
+  async function claim<T>(write: (tx: Prisma.TransactionClient, professionalId: string) => Promise<T>) {
+    for (const professionalId of shuffled) {
+      const result = await withProfessionalLock(professionalId, async (tx) => {
+        const slot = { businessId: business.id, professionalId, startAt: startDate, endAt: endDate };
+        return (await isStillFree(tx, slot)) ? { professionalId, value: await write(tx, professionalId) } : null;
+      });
+      if (result) return result;
+    }
+    throw slotTakenError();
+  }
+
   if (needsDeposit) {
     const depositAmount = Math.round(Number(service.basePrice) * service.depositPercent! / 100);
 
-    const pending = await prisma.pendingBooking.create({
-      data: {
-        businessId: business.id,
-        professionalId,
-        clientId: client.id,
-        serviceId,
-        startAt: new Date(startAt),
-        depositAmount,
-      },
-    });
+    const { value: pending } = await claim((tx, professionalId) =>
+      tx.pendingBooking.create({
+        data: {
+          businessId: business.id,
+          professionalId,
+          clientId: client.id,
+          serviceId,
+          startAt: startDate,
+          depositAmount,
+        },
+      })
+    );
 
+    // Fuera del lock: la llamada a MercadoPago puede tardar.
     const { checkoutUrl } = await createMPPreference({
       accessToken: business.mpAccessToken!,
       pendingBookingId: pending.id,
@@ -268,16 +291,17 @@ export async function createPublicAppointment(
   }
 
   // Los avisos salen de acá, no de create(), para no mandarlos dos veces.
-  const { appointment } = await appointmentService
-    .create(
+  const { professionalId, value: appointment } = await claim(async (tx, professionalId) => {
+    const created = await appointmentService.create(
       { businessId: business.id, professionalId, clientId: client.id, serviceId, startAt },
-      { notifyClient: false }
-    )
-    .catch((err) => {
-      // Se lo ganaron entre la consulta y el alta.
-      if (err?.code === SLOT_TAKEN) throw slotTakenError();
-      throw err;
-    });
+      { db: tx, notifyClient: false }
+    );
+    return created.appointment;
+  }).catch((err) => {
+    // Los bloqueos se cargan sin el lock: si entró uno recién, es el mismo "ese horario no va".
+    if (err?.code === SLOT_TAKEN) throw slotTakenError();
+    throw err;
+  });
 
   const assignedProfessional = await prisma.professional
     .findUnique({ where: { id: professionalId }, select: { id: true, name: true, color: true } });

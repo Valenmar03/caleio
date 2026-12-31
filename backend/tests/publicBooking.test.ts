@@ -149,3 +149,60 @@ test("una reserva rechazada no crea ni modifica al cliente", async () => {
   expect(client.fullName).toBe("Carla Cliente");
   expect(await prisma.client.count({ where: { businessId: fx.business.id } })).toBe(1);
 });
+
+/** Dos personas distintas que mandan el formulario a la vez. */
+const bothAtOnce = (first: Record<string, unknown>, second: Record<string, unknown> = first) =>
+  Promise.all([
+    book({ ...first, clientPhone: "1111111111" }),
+    book({ ...second, clientPhone: "2222222222" }),
+  ]);
+
+const statuses = (responses: { status: number }[]) => responses.map((r) => r.status).sort();
+
+async function addService(requiresDeposit: boolean) {
+  const service = await prisma.service.create({
+    data: { businessId: fx.business.id, name: "Color", durationMin: 30, basePrice: 1000, requiresDeposit, depositPercent: 50 },
+  });
+  await prisma.professionalService.create({
+    data: { businessId: fx.business.id, professionalId: fx.professional.id, serviceId: service.id },
+  });
+  return service;
+}
+
+test("dos señas a la vez para el mismo horario: un solo checkout", async () => {
+  const service = await addService(true);
+
+  for (const hour of [10, 11, 12, 13]) {
+    const responses = await bothAtOnce({ serviceId: service.id, startAt: toLocalISO(at(hour)) });
+    expect(statuses(responses)).toEqual([201, 409]);
+    expect(responses.find((r) => r.status === 409)!.body).toEqual(TAKEN);
+  }
+  expect(await prisma.pendingBooking.count()).toBe(4);
+});
+
+test("una reserva sin seña no pisa a quien está empezando a pagar", async () => {
+  const service = await addService(true);
+
+  for (const hour of [10, 11, 12, 13]) {
+    const startAt = toLocalISO(at(hour));
+    const responses = await bothAtOnce({ serviceId: service.id, startAt }, { startAt });
+    expect(statuses(responses)).toEqual([201, 409]);
+  }
+  expect((await prisma.pendingBooking.count()) + (await prisma.appointment.count())).toBe(4);
+});
+
+test("sin profesional elegido: si le ganan uno, se le asigna el otro libre", async () => {
+  const beto = await addProfessional("Beto");
+  await prisma.professionalSchedule.createMany({
+    data: [0, 1, 2, 3, 4, 5, 6].map((dayOfWeek) => ({
+      businessId: fx.business.id, professionalId: beto.id, dayOfWeek, startTime: "09:00", endTime: "18:00",
+    })),
+  });
+
+  for (let hour = 9; hour < 17; hour++) {
+    const responses = await bothAtOnce({ professionalId: undefined, startAt: toLocalISO(at(hour)) });
+    expect(statuses(responses)).toEqual([201, 201]);
+  }
+  const third = await book({ professionalId: undefined, startAt: toLocalISO(at(9)) });
+  expect(third.status).toBe(409);
+});

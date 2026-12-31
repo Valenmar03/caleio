@@ -1,9 +1,7 @@
 import { DateTime } from "luxon";
-import { format } from "date-fns";
-import { es } from "date-fns/locale";
 import { prisma } from "../db/prisma";
 import { getActiveHolds } from "./pendingBooking.service";
-import { sendAppointmentCanceled } from "./email.service";
+import { findConflicts, conflictsError, cancelConflicts } from "./agendaConflicts.service";
 
 function badRequest(message: string) {
   const err = new Error(message) as Error & { status?: number };
@@ -333,57 +331,12 @@ export class ProfessionalService {
 
     if (startAt >= endAt) throw badRequest("startAt must be before endAt");
 
-    const conflicting = await prisma.appointment.findMany({
-      where: {
-        businessId,
-        professionalId,
-        status: { in: ["PENDING_PAYMENT", "RESERVED", "DEPOSIT_PAID"] },
-        startAt: { lt: endAt },
-        endAt: { gt: startAt },
-      },
-      select: {
-        id: true,
-        startAt: true,
-        endAt: true,
-        client: { select: { fullName: true, email: true } },
-        service: { select: { name: true } },
-        professional: { select: { name: true } },
-      },
-    });
+    const conflicting = await findConflicts({ businessId, professionalId, from: startAt, to: endAt });
 
-    if (conflicting.length > 0 && cancelConflicting === undefined) {
-      const err = new Error("CONFLICTING_APPOINTMENTS") as Error & { status?: number; conflicts?: typeof conflicting };
-      err.status = 409;
-      err.conflicts = conflicting;
-      throw err;
-    }
+    if (conflicting.length > 0 && cancelConflicting === undefined) throw conflictsError(conflicting);
 
-    if (cancelConflicting === true && conflicting.length > 0) {
-      await prisma.appointment.updateMany({
-        where: { id: { in: conflicting.map((a) => a.id) } },
-        data: { status: "CANCELED" },
-      });
-
-      // Send cancellation emails (fire-and-forget)
-      const biz = await prisma.business.findUnique({
-        where: { id: businessId },
-        select: { name: true, emailNotificationsEnabled: true },
-      });
-
-      if (biz?.emailNotificationsEnabled) {
-        for (const appt of conflicting) {
-          if (!appt.client.email) continue;
-          sendAppointmentCanceled(appt.client.email, {
-            clientName: appt.client.fullName,
-            professionalName: appt.professional?.name ?? "",
-            serviceName: appt.service.name,
-            date: format(appt.startAt, "dd/MM/yyyy", { locale: es }),
-            time: format(appt.startAt, "HH:mm"),
-            businessName: biz.name,
-            reason: reason ?? undefined,
-          }).catch(() => {});
-        }
-      }
+    if (cancelConflicting === true) {
+      await cancelConflicts({ businessId, conflicts: conflicting, reason });
     }
 
     return prisma.professionalUnavailability.create({

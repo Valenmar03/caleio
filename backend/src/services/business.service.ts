@@ -1,6 +1,8 @@
 import type { Prisma } from "@prisma/client";
+import { DateTime } from "luxon";
 import { prisma } from "../db/prisma";
 import { normalizeSlug } from "./auth.service";
+import { findConflicts, conflictsError, cancelConflicts } from "./agendaConflicts.service";
 
 /**
  * Campos del negocio que se devuelven al frontend.
@@ -123,7 +125,7 @@ export async function getBusinessUnavailabilities(businessId: string) {
 
 export async function createBusinessUnavailability(
   businessId: string,
-  data: { date: string; reason?: string | null }
+  data: { date: string; reason?: string | null; cancelConflicting?: boolean }
 ) {
   const existing = await prisma.businessUnavailability.findUnique({
     where: { businessId_date: { businessId, date: data.date } },
@@ -131,9 +133,27 @@ export async function createBusinessUnavailability(
   if (existing) {
     throw Object.assign(new Error("DATE_ALREADY_CLOSED"), { status: 409 });
   }
-  return prisma.businessUnavailability.create({
+
+  const { timezone } = await prisma.business.findUniqueOrThrow({
+    where: { id: businessId },
+    select: { timezone: true },
+  });
+  const day = DateTime.fromISO(data.date, { zone: timezone }).startOf("day");
+  const conflicts = await findConflicts({
+    businessId,
+    // Lo que ya terminó no se cancela ni se le avisa a nadie.
+    from: new Date(Math.max(day.toMillis(), Date.now())),
+    to: day.plus({ days: 1 }).toJSDate(),
+  });
+  if (conflicts.length > 0 && data.cancelConflicting === undefined) throw conflictsError(conflicts);
+
+  const unavailability = await prisma.businessUnavailability.create({
     data: { businessId, date: data.date, reason: data.reason ?? null },
   });
+  if (data.cancelConflicting) {
+    await cancelConflicts({ businessId, conflicts, reason: data.reason ?? undefined });
+  }
+  return unavailability;
 }
 
 export async function deleteBusinessUnavailability(businessId: string, id: string) {

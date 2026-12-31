@@ -217,6 +217,7 @@ export default function BookingPage() {
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [slotNotice, setSlotNotice] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
 
   // Load business info and services on mount
@@ -306,6 +307,12 @@ export default function BookingPage() {
       });
       if (!res.ok) {
         const body = await res.json().catch(() => ({}));
+        if (body.code === "SLOT_TAKEN") {
+          // Se ocupó mientras completaba los datos: vuelve a elegir, con lo demás cargado.
+          setSlotNotice(body.error);
+          setStep("datetime");
+          return;
+        }
         throw new Error(body.error ?? "No se pudo confirmar el turno");
       }
       const result = await res.json();
@@ -669,6 +676,11 @@ export default function BookingPage() {
         {step === "datetime" && (
           <StepWrapper title="Elegí fecha y horario">
             <div className="space-y-4">
+              {slotNotice && (
+                <p role="alert" className="text-sm text-red-600 bg-red-50 rounded-lg px-3 py-2">
+                  {slotNotice}
+                </p>
+              )}
               <DateStrip selected={selectedDate} onChange={(d) => setSelectedDate(d)} />
 
               <div>
@@ -689,7 +701,10 @@ export default function BookingPage() {
                     {slots.map((slot) => (
                       <button
                         key={slot.startAt}
-                        onClick={() => setSelectedSlot(slot)}
+                        onClick={() => {
+                          setSelectedSlot(slot);
+                          setSlotNotice(null);
+                        }}
                         className={`rounded-xl py-3 text-base font-semibold transition-colors cursor-pointer ${
                           selectedSlot?.startAt === slot.startAt
                             ? "bg-teal-600 text-white"

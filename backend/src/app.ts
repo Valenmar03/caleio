@@ -7,7 +7,7 @@ import authRoutes from "./routes/auth.routes";
 import publicRoutes from "./routes/public.routes";
 import mercadopagoRoutes from "./routes/mercadopago.routes";
 import routes from "./routes";
-import { authLimiter, publicLimiter, apiLimiter, webhookLimiter } from "./middleware/rateLimiter";
+import { publicLimiter, apiLimiter, webhookLimiter } from "./middleware/rateLimiter";
 import { webhookHandler } from "./controllers/billing.controller";
 
 const app = express();
@@ -48,7 +48,7 @@ app.get("/health/db", async (_req, res) => {
   }
 });
 
-app.use("/auth", authLimiter, authRoutes);
+app.use("/auth", authRoutes); // cada ruta tiene su límite
 app.use("/booking", publicLimiter, publicRoutes);
 app.use("/mercadopago", webhookLimiter, mercadopagoRoutes);
 app.use(apiLimiter, routes);

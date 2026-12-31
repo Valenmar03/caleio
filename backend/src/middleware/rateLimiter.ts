@@ -9,6 +9,16 @@ export const authLimiter = rateLimit({
   message: { error: "Demasiados intentos. Intentá de nuevo en 15 minutos." },
 });
 
+// Renovar y cerrar sesión o pedir el nombre del negocio pasa solo al usar la app:
+// no gasta intentos de login.
+export const sessionLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutos
+  max: 600,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Demasiadas solicitudes. Intentá de nuevo en un momento." },
+});
+
 // Rutas públicas de reserva (sin auth)
 export const publicLimiter = rateLimit({
   windowMs: 60 * 1000, // 1 minuto

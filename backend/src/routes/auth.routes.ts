@@ -10,6 +10,7 @@ import {
   getBusinessBySlugHandler,
 } from "../controllers/auth.controller";
 import { validate } from "../middleware/validate";
+import { authLimiter, sessionLimiter } from "../middleware/rateLimiter";
 import {
   registerBody,
   loginBody,
@@ -21,13 +22,13 @@ import {
 
 const router = Router();
 
-router.get("/business/:slug", validate(slugParams, "params"), getBusinessBySlugHandler);
-router.post("/register", validate(registerBody), registerHandler);
-router.post("/verify-email", validate(verifyEmailBody), verifyEmailHandler);
-router.post("/forgot-password", validate(forgotPasswordBody), forgotPasswordHandler);
-router.post("/reset-password", validate(resetPasswordBody), resetPasswordHandler);
-router.post("/login", validate(loginBody), loginHandler);
-router.post("/refresh", refreshHandler);
-router.post("/logout", logoutHandler);
+router.get("/business/:slug", sessionLimiter, validate(slugParams, "params"), getBusinessBySlugHandler);
+router.post("/register", authLimiter, validate(registerBody), registerHandler);
+router.post("/verify-email", authLimiter, validate(verifyEmailBody), verifyEmailHandler);
+router.post("/forgot-password", authLimiter, validate(forgotPasswordBody), forgotPasswordHandler);
+router.post("/reset-password", authLimiter, validate(resetPasswordBody), resetPasswordHandler);
+router.post("/login", authLimiter, validate(loginBody), loginHandler);
+router.post("/refresh", sessionLimiter, refreshHandler);
+router.post("/logout", sessionLimiter, logoutHandler);
 
 export default router;

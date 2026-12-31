@@ -12,13 +12,14 @@ import { authenticate } from "../middleware/authenticate";
 import { requireSubscription } from "../middleware/requireSubscription";
 import { changePasswordHandler, updateUserHandler } from "../controllers/auth.controller";
 import { validate } from "../middleware/validate";
+import { authLimiter } from "../middleware/rateLimiter";
 import { changePasswordBody, updateUserBody } from "../validators";
 
 const router = Router();
 
 router.use(authenticate);
 
-router.post("/auth/change-password", validate(changePasswordBody), changePasswordHandler);
+router.post("/auth/change-password", authLimiter, validate(changePasswordBody), changePasswordHandler);
 router.patch("/auth/me", validate(updateUserBody), updateUserHandler);
 
 // Billing routes don't require active subscription (needed to subscribe)

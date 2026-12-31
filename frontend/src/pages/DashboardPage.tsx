@@ -93,6 +93,11 @@ export default function DashboardPage() {
       };
     });
 
+    // Un turno cancelado no ocupa agenda. Su seña sí se suma abajo, porque esa plata entró.
+    const activeAppointments = normalizedAppointments.filter(
+      (appt) => appt.status !== "CANCELED"
+    );
+
     const completedAppointments = normalizedAppointments.filter(
       (appt) => appt.status === "COMPLETED"
     );
@@ -113,6 +118,7 @@ export default function DashboardPage() {
     const upcomingAppointments = normalizedAppointments
       .filter(
         (appt) =>
+          (appt.status === "RESERVED" || appt.status === "DEPOSIT_PAID") &&
           isAfter(appt.startDate, now) &&
           (!isPro || appt.professional?.id === user?.professionalId)
       )
@@ -134,7 +140,7 @@ export default function DashboardPage() {
 
     const popularServicesMap = new Map<string, { name: string; count: number }>();
 
-    normalizedAppointments.forEach((appt) => {
+    activeAppointments.forEach((appt) => {
       const serviceId = appt.service?.id;
       const serviceName = appt.service?.name ?? "Servicio";
 
@@ -158,7 +164,7 @@ export default function DashboardPage() {
 
     const teamCountMap = new Map<string, number>();
 
-    normalizedAppointments.forEach((appt) => {
+    activeAppointments.forEach((appt) => {
       const professionalId = appt.professional?.id;
       if (!professionalId) return;
 
@@ -221,7 +227,7 @@ export default function DashboardPage() {
 
     return {
       stats: {
-        appointmentsToday: normalizedAppointments.length,
+        appointmentsToday: activeAppointments.length,
         pendingToday: pendingAppointments.length,
         remainingToday: remainingAppointments.length,
         depositToday,

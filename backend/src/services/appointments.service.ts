@@ -26,7 +26,7 @@ async function checkUnavailabilityBlock(
       endAt: { gt: startAt },
     },
   });
-  if (blocked) throw badRequest("Professional is unavailable at this time", SLOT_TAKEN);
+  if (blocked) throw badRequest("El profesional tiene un bloqueo en ese horario", SLOT_TAKEN);
 }
 
 async function getBusinessWaConfig(businessId: string) {
@@ -175,7 +175,7 @@ export class AppointmentService {
         endAt: { gt: startDate },
       },
     });
-    if (overlapping) throw badRequest("This time slot is already occupied", SLOT_TAKEN);
+    if (overlapping) throw badRequest("Ese horario ya está ocupado", SLOT_TAKEN);
     await checkUnavailabilityBlock(businessId, professionalId, startDate, endDate, db);
 
     const dayOfWeek = getDayOfWeek(startDate);
@@ -418,7 +418,7 @@ export class AppointmentService {
           endAt: { gt: startDate },
         },
       });
-      if (overlapping) throw badRequest("This time slot is already occupied", SLOT_TAKEN);
+      if (overlapping) throw badRequest("Ese horario ya está ocupado", SLOT_TAKEN);
       await checkUnavailabilityBlock(businessId, professionalId, startDate, endDate, tx);
 
       const dayOfWeek = getDayOfWeek(startDate);
@@ -540,7 +540,7 @@ export class AppointmentService {
           endAt: { gt: newStart },
         },
       });
-      if (overlapping) throw badRequest("This time slot is already occupied", SLOT_TAKEN);
+      if (overlapping) throw badRequest("Ese horario ya está ocupado", SLOT_TAKEN);
       await checkUnavailabilityBlock(businessId, appointment.professionalId, newStart, newEnd, tx);
 
       const dayOfWeek = getDayOfWeek(newStart);

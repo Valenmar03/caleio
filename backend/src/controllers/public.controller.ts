@@ -10,8 +10,10 @@ import {
 } from "../services/public.service";
 
 function handleError(err: unknown, res: Response) {
-  const e = err as Error & { status?: number };
-  res.status(e.status ?? 500).json({ error: e.message ?? "Server error" });
+  const e = err as Error & { status?: number; code?: string };
+  // Solo los rechazos propios llevan código: los de Prisma o Node no se exponen.
+  const code = e.status && e.code ? { code: e.code } : {};
+  res.status(e.status ?? 500).json({ error: e.message ?? "Server error", ...code });
 }
 
 export async function getBusinessInfoHandler(req: Request, res: Response, next: NextFunction) {

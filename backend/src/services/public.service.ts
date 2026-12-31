@@ -1,8 +1,8 @@
 import { prisma } from "../db/prisma";
 import { ProfessionalService } from "./professionals.service";
-import { AppointmentService } from "./appointments.service";
+import { AppointmentService, SLOT_TAKEN } from "./appointments.service";
+import { findFreeProfessionals, slotTakenError } from "./publicSlot.service";
 import { confirmDepositPayment } from "./deposit.service";
-import { getActiveHolds } from "./pendingBooking.service";
 import { CHECKOUT_MINUTES, createMPPreference } from "./mercadopago.service";
 import { sendTemplate, formatWaDate, formatWaTime } from "./whatsapp.service";
 import { sendAppointmentConfirmed, sendNewAppointmentOwner } from "./email.service";
@@ -191,7 +191,7 @@ export async function createPublicAppointment(
   }
 
   const service = await prisma.service.findFirst({
-    where: { id: serviceId, businessId: business.id },
+    where: { id: serviceId, businessId: business.id, active: true, bookableOnline: true },
     select: { id: true, name: true, basePrice: true, requiresDeposit: true, depositPercent: true, durationMin: true },
   });
 
@@ -201,107 +201,43 @@ export async function createPublicAppointment(
     throw err;
   }
 
-  // ── Resolve professionalId (auto-assign if not provided) ──────────────────
-  let professionalId = data.professionalId;
+  // ── Profesional: el elegido o, si no eligió, uno de los que tienen libre ese horario ──
+  const candidateIds = data.professionalId
+    ? [data.professionalId]
+    : (
+        await prisma.professionalService.findMany({
+          where: { serviceId, professional: { businessId: business.id, active: true } },
+          select: { professionalId: true },
+        })
+      ).map((link) => link.professionalId);
 
-  if (!professionalId) {
-    const endAt = new Date(startDate.getTime() + service.durationMin * 60_000);
-
-    const links = await prisma.professionalService.findMany({
-      where: {
-        serviceId,
-        professional: { businessId: business.id, active: true },
-      },
-      select: { professionalId: true },
-    });
-
-    const allProfessionalIds = links.map((l) => l.professionalId);
-
-    if (allProfessionalIds.length === 0) {
-      const err = new Error("No hay profesionales disponibles para este servicio") as Error & { status?: number };
-      err.status = 409;
-      throw err;
-    }
-
-    const [busyFromAppointments, busyFromUnavailabilities, busyFromPending] = await Promise.all([
-      prisma.appointment.findMany({
-        where: {
-          professionalId: { in: allProfessionalIds },
-          status: { notIn: ["CANCELED"] },
-          startAt: { lt: endAt },
-          endAt: { gt: startDate },
-        },
-        select: { professionalId: true },
-      }),
-      prisma.professionalUnavailability.findMany({
-        where: {
-          professionalId: { in: allProfessionalIds },
-          startAt: { lt: endAt },
-          endAt: { gt: startDate },
-        },
-        select: { professionalId: true },
-      }),
-      getActiveHolds({ businessId: business.id, professionalIds: allProfessionalIds, from: startDate, to: endAt }),
-    ]);
-
-    const busyIds = new Set([
-      ...busyFromAppointments.map((a) => a.professionalId),
-      ...busyFromUnavailabilities.map((u) => u.professionalId),
-      ...busyFromPending.map((p) => p.professionalId),
-    ]);
-
-    const availableIds = allProfessionalIds.filter((id) => !busyIds.has(id));
-
-    if (availableIds.length === 0) {
-      const err = new Error("No hay profesionales disponibles en ese horario") as Error & { status?: number };
-      err.status = 409;
-      throw err;
-    }
-
-    professionalId = availableIds[Math.floor(Math.random() * availableIds.length)];
-  }
+  const free = await findFreeProfessionals({
+    businessId: business.id,
+    serviceId,
+    startAt: startDate,
+    timezone: business.timezone,
+    professionalIds: candidateIds,
+  });
+  if (free.length === 0) throw slotTakenError();
+  const professionalId = free[Math.floor(Math.random() * free.length)];
 
   // ── Client upsert ─────────────────────────────────────────────────────────
-  let client = await prisma.client.findFirst({
-    where: { businessId: business.id, phone: clientPhone },
+  // En un solo paso: dos reservas a la vez con el mismo teléfono no pueden chocar.
+  const client = await prisma.client.upsert({
+    where: { businessId_phone: { businessId: business.id, phone: clientPhone } },
+    create: {
+      businessId: business.id,
+      fullName: clientFullName,
+      phone: clientPhone,
+      email: clientEmail ?? null,
+    },
+    update: { fullName: clientFullName, email: clientEmail ?? undefined },
   });
-
-  if (!client) {
-    client = await prisma.client.create({
-      data: {
-        businessId: business.id,
-        fullName: clientFullName,
-        phone: clientPhone,
-        email: clientEmail ?? null,
-      },
-    });
-  } else {
-    client = await prisma.client.update({
-      where: { id: client.id },
-      data: {
-        fullName: clientFullName,
-        email: clientEmail ?? client.email,
-      },
-    });
-  }
 
   const needsDeposit = !!(business.mpAccessToken && service.requiresDeposit && service.depositPercent);
 
   if (needsDeposit) {
     const depositAmount = Math.round(Number(service.basePrice) * service.depositPercent! / 100);
-
-    const availability = await professionalService.getAvailability({
-      businessId: business.id,
-      professionalId,
-      date: startAt.slice(0, 10),
-      serviceId,
-    });
-    const slotAvailable = availability.slots.some((s) => s.startAt === startAt || s.startAt.startsWith(startAt));
-    if (!slotAvailable) {
-      const err = new Error("El horario seleccionado ya no está disponible") as Error & { status?: number };
-      err.status = 409;
-      throw err;
-    }
 
     const pending = await prisma.pendingBooking.create({
       data: {
@@ -332,10 +268,16 @@ export async function createPublicAppointment(
   }
 
   // Los avisos salen de acá, no de create(), para no mandarlos dos veces.
-  const { appointment } = await appointmentService.create(
-    { businessId: business.id, professionalId, clientId: client.id, serviceId, startAt },
-    { notifyClient: false }
-  );
+  const { appointment } = await appointmentService
+    .create(
+      { businessId: business.id, professionalId, clientId: client.id, serviceId, startAt },
+      { notifyClient: false }
+    )
+    .catch((err) => {
+      // Se lo ganaron entre la consulta y el alta.
+      if (err?.code === SLOT_TAKEN) throw slotTakenError();
+      throw err;
+    });
 
   const assignedProfessional = await prisma.professional
     .findUnique({ where: { id: professionalId }, select: { id: true, name: true, color: true } });
@@ -366,12 +308,12 @@ export async function createPublicAppointment(
           phoneNumberId: business.waPhoneNumberId,
           to: owner.phone,
           templateName: "nuevo_turno_negocio",
-          variables: [client!.fullName, service.name, professionalName, dateStr, timeStr],
+          variables: [client.fullName, service.name, professionalName, dateStr, timeStr],
         });
       }
       if (owner.email && business.emailNotificationsEnabled) {
         sendNewAppointmentOwner(owner.email, {
-          clientName: client!.fullName,
+          clientName: client.fullName,
           professionalName,
           serviceName: service.name,
           date: dateStr,
